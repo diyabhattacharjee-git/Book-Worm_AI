@@ -73,7 +73,7 @@ Other tables: `external_cache` (provider response cache with expiry), `recommend
 | **Preferences as JSON on `user_profiles`** | Small, user-owned, always read together, never queried across users. |
 | **`user_book_interactions` with a weight column** | One table for views, saves, dismissals, shelf changes; weights are documented in `models/social.py` and [RECOMMENDER.md](RECOMMENDER.md). |
 | **Price stored as `Numeric(10,2)` + `currency` CHAR(3)** | Exact money arithmetic; currencies are never mixed without an explicit rate. |
-| **`is_sample` / `is_demo` flags** | Seeded catalogue, demo users and sample listings are always distinguishable from real records (UI badges, evaluation exclusion). |
+| **`is_sample` / `is_demo` flags** | Kept so synthetic records (used only in the test suite) can never be mistaken for real ones and are excluded from evaluation. The live app contains no sample or demo records. |
 | **`token_version` on users** | Bumping it invalidates every session (logout everywhere, password change, suspension). |
 
 ### Constraints & deletion behaviour

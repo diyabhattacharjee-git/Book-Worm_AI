@@ -140,6 +140,7 @@ Everything lives in `backend/.env` (see the commented [backend/.env.example](bac
 
 ## Documentation
 
+* **[Complete project guide](docs/PROJECT_GUIDE.md)**: the story, tech-stack reasoning, agents, RAG, every page, comparisons, roadmap and interview Q&A
 * [Architecture & data model](docs/ARCHITECTURE.md) (ER diagram, schema decisions)
 * [Recommendation engine](docs/RECOMMENDER.md) (formulas, weights, evaluation method)
 * [Second-hand intelligence](docs/MARKETPLACE_INTELLIGENCE.md) (graph, pricing/confidence formulas, ranking)

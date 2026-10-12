@@ -84,7 +84,7 @@ grade lower) / other. Unknown shipping marks the total as incomplete.
 
 ## Data honesty rules implemented
 
-* Listings come only from the community database or a configured provider; seeded listings are `is_sample` and badged.
+* Listings come only from the community database or a configured provider; no sample listings exist in the app.
 * Provider-returned URLs only (eBay URLs must be `https://`); internal listings link to their own page.
 * No shipping cost, availability or price is invented; unknowns are shown as unknown.
 * Editions are never merged on title alone; different ISBNs are flagged.
