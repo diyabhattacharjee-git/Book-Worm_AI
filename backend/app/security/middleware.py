@@ -12,6 +12,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+# Server-to-server webhooks: no browser, no cookies, so no CSRF risk.
+CSRF_EXEMPT_PATHS = {"/api/ebay/account-deletion"}
 
 
 class CSRFHeaderMiddleware(BaseHTTPMiddleware):
@@ -19,6 +21,7 @@ class CSRFHeaderMiddleware(BaseHTTPMiddleware):
         if (
             request.method not in SAFE_METHODS
             and request.url.path.startswith("/api/")
+            and request.url.path not in CSRF_EXEMPT_PATHS
             and not request.headers.get("x-requested-with")
         ):
             return JSONResponse(status_code=403, content={"detail": "Missing X-Requested-With header"})

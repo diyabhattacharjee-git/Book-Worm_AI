@@ -57,7 +57,25 @@ uvicorn app.main:app --port 8000                      # serves the app at http:/
 * **Groq:** create a key at console.groq.com → API Keys, set `GROQ_API_KEY` (and optionally `GROQ_MODEL`, default
   `llama-3.1-8b-instant`), restart the backend and run `python -m app.cli check-llm`. Free-tier limits depend on your account.
 * **Local embeddings:** `pip install -r requirements-ml.txt` (~1 GB with PyTorch) and `EMBEDDINGS_BACKEND=sentence-transformers`.
-* **Google Books key** avoids the shared anonymous quota. **eBay** keys enable external listings.
+* **Google Books key** avoids the shared anonymous quota. **eBay** keys enable external listings (see below).
+
+### eBay listings (free)
+
+Sandbox keys (`SBX-…`) only return eBay's test items, so they are for development; the live site needs
+**production** keys. eBay issues those only after your app handles *Marketplace Account Deletion* notifications,
+which BookWorm does at `/api/ebay/account-deletion` (it deletes that seller's cached listings).
+
+1. Generate a token: `python -c "import secrets; print(secrets.token_urlsafe(48))"` and set, on Vercel (Production):
+   `EBAY_VERIFICATION_TOKEN=<token>` and `EBAY_DELETION_ENDPOINT=https://<your-site>/api/ebay/account-deletion`.
+   Redeploy.
+2. developer.ebay.com → *Application Keys* → **Production** → *Marketplace Account Deletion*: enter a contact email,
+   the same endpoint URL and token, **Save** (eBay calls the endpoint to verify it), then **Send Test Notification**.
+3. The production keyset now unlocks: set `EBAY_CLIENT_ID` (App ID, contains `PRD`), `EBAY_CLIENT_SECRET`
+   (Cert ID, starts with `PRD-`) and `EBAY_ENVIRONMENT=production` on Vercel, then redeploy.
+4. Check `/api/health` → `marketplace_providers.ebay: true`, and search a used book.
+
+Prices come from `EBAY_MARKETPLACE_ID` (default `EBAY_US`, in USD). They are shown in their own currency and are not
+mixed into INR estimates unless you set `FX_RATES_JSON`, e.g. `{"USD_INR": 88.0}`.
 
 ## 2. Vercel + Neon (recommended free deployment)
 

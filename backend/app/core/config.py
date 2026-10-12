@@ -99,6 +99,11 @@ class Settings(BaseSettings):
     ebay_environment: str = "sandbox"  # sandbox | production
     ebay_marketplace_id: str = "EBAY_US"
     ebay_cache_ttl_minutes: int = 60
+    # Marketplace Account Deletion notifications (required by eBay for production keys).
+    # Token: 32-80 chars of letters, digits, _ or -. Endpoint: the exact public URL registered with eBay,
+    # e.g. https://your-site.vercel.app/api/ebay/account-deletion
+    ebay_verification_token: str = ""
+    ebay_deletion_endpoint: str = ""
 
     # Price intelligence
     default_currency: str = "INR"
@@ -196,6 +201,11 @@ class Settings(BaseSettings):
     @property
     def ebay_configured(self) -> bool:
         return bool(self.ebay_client_id and self.ebay_client_secret)
+
+    @property
+    def ebay_deletion_configured(self) -> bool:
+        return bool(re.fullmatch(r"[A-Za-z0-9_-]{32,80}", self.ebay_verification_token)
+                    and self.ebay_deletion_endpoint.startswith("https://"))
 
     @property
     def cors_origins(self) -> list[str]:
