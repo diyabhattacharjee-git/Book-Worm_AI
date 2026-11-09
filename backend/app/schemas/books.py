@@ -121,6 +121,7 @@ class CompareIn(BaseModel):
 
 class ImportIsbnIn(BaseModel):
     isbn: str = Field(min_length=10, max_length=17)
+    source: Literal["google_books", "open_library"] | None = None
 
 
 class ExternalSearchResult(BaseModel):

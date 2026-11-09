@@ -40,6 +40,8 @@ export function AppLayout() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [q, setQ] = useState('')
   const menuRef = useRef<HTMLDivElement>(null)
+  // The chat has its own scroll area, so the page around it must not scroll at all.
+  const fullHeightPage = location.pathname === '/assistant'
 
   useEffect(() => {
     setMobileOpen(false)
@@ -82,7 +84,7 @@ export function AppLayout() {
     `rounded-lg px-3 py-2 text-sm font-medium transition-colors ${isActive ? 'bg-parchment text-ink' : 'text-ink-soft hover:text-ink'}`
 
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className={`flex flex-col ${fullHeightPage ? 'h-dvh overflow-hidden' : 'min-h-dvh'}`}>
       <ScrollRestoration />
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded focus:bg-paper focus:px-3 focus:py-2">Skip to content</a>
       <header className="sticky top-0 z-40 border-b border-line bg-cream/90 backdrop-blur">
@@ -129,7 +131,7 @@ export function AppLayout() {
           </div>
         </div>
         {mobileOpen && (
-          <nav className="border-t border-line bg-paper px-4 py-3 lg:hidden" aria-label="Mobile">
+          <nav className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-line bg-paper px-4 py-3 lg:hidden" aria-label="Mobile">
             <form onSubmit={submitSearch} className="mb-3 md:hidden" role="search">
               <label htmlFor="mobile-search" className="sr-only">Search books</label>
               <input id="mobile-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title, author or ISBN" className="input" />
@@ -145,11 +147,11 @@ export function AppLayout() {
         )}
       </header>
 
-      <main id="main" className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
+      <main id="main" className={`mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 ${fullHeightPage ? 'flex min-h-0 flex-col py-3 sm:py-4' : 'py-8 sm:py-10'}`}>
         <Outlet />
       </main>
 
-      <footer className="border-t border-line bg-paper">
+      {!fullHeightPage && <footer className="border-t border-line bg-paper">
         <div className="mx-auto grid max-w-7xl gap-6 px-4 py-10 text-sm text-muted sm:px-6 md:grid-cols-3">
           <div>
             <Logo />
@@ -168,7 +170,7 @@ export function AppLayout() {
             Prices are sellers’ asking prices. Book metadata comes from Open Library and Google Books where available.
           </p>
         </div>
-      </footer>
+      </footer>}
     </div>
   )
 }

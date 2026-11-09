@@ -31,8 +31,8 @@ const STARTERS = [
   'Create a reading plan for The Little Prince over 7 days',
 ]
 
-function isNearPageBottom(): boolean {
-  return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - NEAR_BOTTOM_PX
+function isNearBottom(el: HTMLElement | null): boolean {
+  return !el || el.scrollTop + el.clientHeight >= el.scrollHeight - NEAR_BOTTOM_PX
 }
 
 export default function Assistant() {
@@ -47,7 +47,7 @@ export default function Assistant() {
   const [opening, setOpening] = useState<number | null>(null)
   const [chatsOpen, setChatsOpen] = useState(false)
   const convs = useGet<ConversationRow[]>(user ? CONVERSATIONS : null, undefined, { userId: user?.id, ttl: TTL.medium })
-  const endRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const sendingRef = useRef(false)
@@ -60,7 +60,8 @@ export default function Assistant() {
     if (!followRef.current) return
     followRef.current = false
     const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    endRef.current?.scrollIntoView?.({ behavior: smooth ? 'smooth' : 'auto', block: 'end' })
+    const el = scrollRef.current
+    el?.scrollTo?.({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
   }, [messages, busy])
 
   useEffect(() => {
@@ -81,7 +82,7 @@ export default function Assistant() {
       const r = await api.post<ChatResponse>('/api/assistant/chat', { message: text, conversation_id: conversationId, context: user ? null : context }, { signal: controller.signal })
       setConversationId(r.conversation_id)
       setContext(r.context)
-      followRef.current = isNearPageBottom()
+      followRef.current = isNearBottom(scrollRef.current)
       setMessages((m) => [...m.map((x) => (x.id === userMsgId ? { ...x, failed: false } : x)), { id: crypto.randomUUID(), role: 'assistant', content: r.reply.text, reply: r.reply }])
       if (user && startedNew) invalidate(CONVERSATIONS)
     } catch (err) {
@@ -128,7 +129,7 @@ export default function Assistant() {
       setConversationId(c.id)
       setMessages(c.messages.map((m) => ({ id: String(m.id), role: m.role, content: m.content, reply: m.role === 'assistant' && m.payload?.payloads ? { ...m.payload, text: m.content } : undefined })))
       setChatsOpen(false)
-      window.scrollTo({ top: 0 })
+      if (scrollRef.current) scrollRef.current.scrollTop = 0
     } catch (err) {
       toast.error((err as Error).message)
     } finally {
@@ -168,8 +169,8 @@ export default function Assistant() {
   const tooLong = input.length > MESSAGE_MAX
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
-      <aside className="space-y-3 lg:sticky lg:top-20 lg:self-start">
+    <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-3 lg:grid-cols-[240px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:gap-6">
+      <aside className="space-y-3 lg:self-start">
         <button className="btn-primary w-full" onClick={newChat}><MessageSquarePlus className="h-4 w-4" aria-hidden />New chat</button>
         {user ? (
           <div className="card p-3">
@@ -184,7 +185,7 @@ export default function Assistant() {
               {convs.loading ? <div className="space-y-2"><Skeleton className="h-7" /><Skeleton className="h-7" /></div>
                 : convs.error ? <p className="text-xs text-rust">{convs.error.message}</p>
                   : convs.data?.length ? (
-                    <ul className="max-h-[50vh] space-y-1 overflow-y-auto overscroll-contain lg:max-h-[calc(100dvh-14rem)]">
+                    <ul className="max-h-[25dvh] space-y-1 overflow-y-auto overscroll-contain lg:max-h-[calc(100dvh-14rem)]">
                       {convs.data.map((c) => (
                         <li key={c.id} className={`group flex items-center gap-1 rounded-lg ${c.id === conversationId ? 'bg-parchment' : 'hover:bg-parchment'}`}>
                           <button className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm disabled:opacity-60" disabled={opening === c.id} onClick={() => openConversation(c.id)} title={c.title}>{c.title}</button>
@@ -198,8 +199,8 @@ export default function Assistant() {
         ) : <p className="text-xs text-muted"><Link to="/login?next=/assistant" className="link">Log in</Link> to save chats and let the assistant manage your shelf and plans.</p>}
       </aside>
 
-      <section className="card flex min-h-[calc(100dvh-9rem)] min-w-0 flex-col" aria-label="Chat with the reading assistant">
-        <div className="flex-1 space-y-6 p-4 sm:p-6" aria-live="polite">
+      <section className="card flex min-h-0 min-w-0 flex-col" aria-label="Chat with the reading assistant">
+        <div ref={scrollRef} tabIndex={0} className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-4 sm:p-6" aria-live="polite" aria-label="Conversation">
           {messages.length === 0 && (
             <div className="py-8 text-center">
               <Bot className="mx-auto h-10 w-10 text-gold-dark" aria-hidden />
@@ -228,9 +229,8 @@ export default function Assistant() {
             </div>
           ))}
           {busy && <div className="pl-11"><Spinner label="Thinking" /></div>}
-          <div ref={endRef} className="scroll-mb-28" />
         </div>
-        <form onSubmit={(e) => send(input, e)} className="sticky bottom-0 z-10 rounded-b-2xl border-t border-line bg-paper/95 p-3 backdrop-blur">
+        <form onSubmit={(e) => send(input, e)} className="shrink-0 rounded-b-2xl border-t border-line bg-paper p-3">
           <div className="flex items-end gap-2">
             <label htmlFor="chat-input" className="sr-only">Message</label>
             <textarea id="chat-input" ref={composerRef} rows={1} className="input resize-none" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onComposerKey}

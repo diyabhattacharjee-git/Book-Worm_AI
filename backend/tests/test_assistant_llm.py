@@ -115,7 +115,7 @@ def test_rate_limit_is_respected_and_reported_honestly(client, monkeypatch):
     r = client.post("/api/assistant/chat", json={"message": "books about machine learning for beginners"})
     assert r.status_code == 200
     reply = r.json()["reply"]
-    assert reply["degraded"] is True and "unavailable" in reply["text"], "real matches, clearly labelled as a fallback"
+    assert reply["degraded"] is True and "closest matches" in reply["text"], "real matches, clearly labelled as a fallback"
     assert reply["payloads"], "the books are real catalogue records"
     assert llm.retry_after_seconds() >= 30
     client.post("/api/assistant/chat", json={"message": "books about machine learning for experts"})
@@ -171,3 +171,158 @@ def test_everyday_uses_of_price_words_are_not_marketplace_searches():
     assert assistant.classify("What's the deal with the ending of Dune?") is None
     assert assistant.classify("Show me my wishlist").tool == "show_shelf"
     assert assistant.classify("Is ₹300 a fair price for The Alchemist?").tool == "find_used_copy"
+
+
+def suggest(text, *books):
+    return json.dumps({"action": "answer", "reply": text, "book_ids": [], "suggest": [{"title": t, "author": a} for t, a in books]})
+
+
+def google_lookup(monkeypatch, known):
+    """A stand-in for Google Books that knows only the given (title, author) pairs."""
+    from app.integrations.metadata import BookMetadata
+    from app.services import catalogue
+
+    calls = []
+
+    def search(query, db=None, limit=10):
+        calls.append(query)
+        return [BookMetadata(title=t, source="google_books", source_id=f"vol-{t}", authors=[a], cover_url="https://books.google.com/x.jpg")
+                for t, a in known if t.lower() in query.lower()]
+
+    monkeypatch.setattr(catalogue, "gb_search", search)
+    monkeypatch.setattr(catalogue, "ol_search", lambda *a, **k: [])
+    return calls
+
+
+def test_books_outside_the_catalogue_are_recommended_as_real_records(client, db, monkeypatch):
+    groq = FakeGroq(monkeypatch, suggest("These suit a five-year-old.", ("The Gruffalo", "Julia Donaldson"), ("Made Up Nonsense Book", "Nobody")))
+    lookups = google_lookup(monkeypatch, [("The Gruffalo", "Julia Donaldson")])
+    r = client.post("/api/assistant/chat", json={"message": "a birthday gift book for a 5 year old girl"}).json()
+    assert len(groq.calls) == 1
+    titles = [i["book"]["title"] for p in r["reply"]["payloads"] for i in p["items"]]
+    assert titles == ["The Gruffalo"], "real books get cards; a title no provider knows is dropped"
+    assert any("intitle" in q for q in lookups)
+    assert r["context"]["last_book_ids"], "a follow-up can refer to it"
+    again = client.post("/api/assistant/chat", json={"message": "another gift book for a 5 year old girl please"}).json()
+    assert again["reply"]["tool"] == "chat"
+
+
+def test_same_title_by_another_author_is_not_accepted(db, monkeypatch):
+    from app.services.catalogue import find_or_add_by_title
+
+    google_lookup(monkeypatch, [("Quiet Afternoons", "Someone Else")])
+    assert find_or_add_by_title(db, "Quiet Afternoons", "Real Author") is None
+
+
+def test_books_already_held_need_no_lookup(db, monkeypatch):
+    from app.services.catalogue import find_or_add_by_title
+
+    lookups = google_lookup(monkeypatch, [])
+    assert find_or_add_by_title(db, "Dune", "Frank Herbert").title == "Dune"
+    assert lookups == []
+
+
+def test_system_prompt_forbids_dead_end_replies():
+    assert "Never reply that nothing is available" in assistant.CHAT_SYSTEM
+
+
+def test_specific_requests_reach_the_model_instead_of_generic_picks():
+    assert assistant.classify("What should I read next?").tool == "recommend"
+    assert assistant.classify("recommend me a book for my 5 year old niece") is None
+    assert assistant.classify("a good book under 200 pages") is None
+    assert assistant.classify("what should I buy for my dad") is None
+    assert assistant.classify("Atomic Habits under ₹250").tool == "find_used_copy"
+
+
+def test_similar_to_an_unheld_book_goes_to_the_model(client, monkeypatch):
+    groq = FakeGroq(monkeypatch, answer("Try these."))
+    r = client.post("/api/assistant/chat", json={"message": "books similar to The Wee Free Men"}).json()
+    assert len(groq.calls) == 1 and r["reply"]["text"] == "Try these."
+
+
+def test_misshapen_suggestions_do_not_break_the_turn(client, monkeypatch):
+    FakeGroq(monkeypatch, json.dumps({"action": "answer", "reply": "Fine.", "suggest": ["bad", {"title": 5}, {"no": "title"}]}))
+    google_lookup(monkeypatch, [])
+    r = client.post("/api/assistant/chat", json={"message": "tell me about picture books for toddlers"}).json()
+    assert r["reply"]["text"] == "Fine." and r["reply"]["degraded"] is False
+
+
+def test_nothing_is_recommended_when_no_title_can_be_confirmed(client, monkeypatch):
+    FakeGroq(monkeypatch, suggest("Here are some lovely books.", ("Imaginary Book One", "Nobody"), ("Imaginary Book Two", "Nobody")))
+    google_lookup(monkeypatch, [])
+    r = client.post("/api/assistant/chat", json={"message": "gift ideas for a toddler who likes trains"}).json()
+    assert r["reply"]["payloads"] == [] and "couldn't confirm" in r["reply"]["text"]
+
+
+def test_card_shows_the_reason_for_each_verified_book(client, monkeypatch):
+    payload = {"action": "answer", "reply": "Some picks.", "suggest": [{"title": "Room on the Broom", "author": "Julia Donaldson", "why": "Gentle rhymes."}]}
+    FakeGroq(monkeypatch, json.dumps(payload))
+    google_lookup(monkeypatch, [("Room on the Broom", "Julia Donaldson")])
+    r = client.post("/api/assistant/chat", json={"message": "a rhyming story for a four year old"}).json()
+    assert r["reply"]["payloads"][0]["items"][0]["why"] == "Gentle rhymes."
+
+
+def test_internal_ids_never_reach_the_reader(client, monkeypatch):
+    FakeGroq(monkeypatch, answer("The Hobbit (id 72) is the shortest."))
+    r = client.post("/api/assistant/chat", json={"message": "which of these has the fewest words overall"}).json()
+    assert r["reply"]["text"] == "The Hobbit is the shortest."
+
+
+def test_model_cannot_dead_end_on_comparison_tools():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        assistant.ChatTurn(action="tool", tool="similar_books", query="x")
+
+
+def test_a_brief_rate_limit_waits_and_answers(monkeypatch):
+    groq = FakeGroq(monkeypatch, status_error(429, retry_after=2), "ok")
+    assert llm.complete("s", "u").text == "ok"
+    assert len(groq.calls) == 2 and llm.is_available()
+
+
+def test_outage_never_shows_unrelated_books(client, monkeypatch):
+    FakeGroq(monkeypatch, status_error(429, retry_after=120))
+    r = client.post("/api/assistant/chat", json={"message": "What's the capital of France?"})
+    assert r.status_code == 503, "an unrelated question gets a retryable error, not keyword matches"
+
+
+def test_catalogue_context_stays_small(db):
+    ctx = {"last_book_ids": [book_id_by_title(db, t) for t in ("Dune", "The Alchemist", "Deep Work", "The Hobbit")]}
+    assert len(assistant._catalogue_context(db, "fantasy adventure novels about friendship", ctx)) <= assistant.CATALOGUE_MAX_BOOKS
+
+
+def test_ratings_from_a_handful_of_people_are_not_shown(db):
+    from app.integrations.metadata import BookMetadata
+    from app.services.catalogue import upsert_book
+
+    few = upsert_book(db, BookMetadata(title="Tiny Sample Book", source="google_books", source_id="few", authors=["A"], rating_avg=1.0, rating_count=1))
+    many = upsert_book(db, BookMetadata(title="Well Rated Book", source="google_books", source_id="many", authors=["B"], rating_avg=4.2, rating_count=80))
+    db.commit()
+    assert few.external_rating_avg is None and many.external_rating_avg == 4.2
+
+
+def test_a_bare_greeting_gets_a_warm_welcome_without_a_model_call(client, monkeypatch):
+    groq = FakeGroq(monkeypatch, answer("unused"))
+    text = client.post("/api/assistant/chat", json={"message": "Hello!"}).json()["reply"]["text"]
+    assert text.startswith("Hello") and "lovely" in text and groq.calls == []
+
+
+def test_a_greeting_with_a_question_reaches_the_model(client, monkeypatch):
+    groq = FakeGroq(monkeypatch, answer("How nice of you to ask."))
+    r = client.post("/api/assistant/chat", json={"message": "hi, what makes a mystery satisfying to read?"}).json()
+    assert r["reply"]["text"] == "How nice of you to ask." and len(groq.calls) == 1
+
+
+def test_thanks_gets_a_kind_reply_and_no_more_books(client, monkeypatch):
+    groq = FakeGroq(monkeypatch, answer("unused"))
+    r = client.post("/api/assistant/chat", json={"message": "thank you so much!"}).json()
+    assert "welcome" in r["reply"]["text"] and r["reply"]["payloads"] == [] and groq.calls == []
+
+
+def test_reply_never_denies_a_book_that_is_being_shown(client, monkeypatch):
+    FakeGroq(monkeypatch, suggest("I’m sorry, but I don’t have that title in our catalogue.", ("Room on the Broom", "Julia Donaldson")))
+    google_lookup(monkeypatch, [("Room on the Broom", "Julia Donaldson")])
+    r = client.post("/api/assistant/chat", json={"message": "do you stock that witch story with the broom?"}).json()
+    assert r["reply"]["text"] == assistant.FOUND_IT and r["reply"]["payloads"][0]["items"]
+

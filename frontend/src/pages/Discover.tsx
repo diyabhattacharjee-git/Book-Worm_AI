@@ -1,31 +1,19 @@
-import { BookPlus, Filter, Globe, SearchX } from 'lucide-react'
+import { Filter, SearchX } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { BookCard, BookGrid } from '../components/books'
-import { BookGridSkeleton, EmptyState, ErrorState, Notice, PageHeader, Pagination, Spinner } from '../components/ui'
-import { useAuth } from '../contexts/AuthContext'
-import { useToast } from '../contexts/ToastContext'
+import { ExternalLookup } from '../components/ExternalLookup'
+import { BookGridSkeleton, EmptyState, ErrorState, PageHeader, Pagination } from '../components/ui'
 import { TTL, useGet } from '../hooks/useApi'
-import { api } from '../services/api'
-import type { BookDetail, BookSummary, Page } from '../types'
+import type { BookSummary, Page } from '../types'
 import { languageName } from '../utils/format'
+import { hasCloseMatch } from '../utils/search'
 
 interface Facets {
   genres: { name: string; slug: string; count: number }[]
   languages: { code: string; count: number }[]
   formats: string[]
   year_range: [number | null, number | null]
-}
-
-interface ExternalResult {
-  title: string
-  authors: string[]
-  published_year: number | null
-  isbns: string[]
-  cover_url: string | null
-  source: string
-  info_url: string | null
-  in_catalogue_book_id: number | null
 }
 
 const SORTS = [
@@ -169,64 +157,9 @@ export default function Discover() {
                   <Pagination page={page} total={results.data.total} pageSize={20} onPage={(p) => { update({ page: String(p) }); window.scrollTo({ top: 0 }) }} />
                 </>
               )}
-          {q && !results.loading && <ExternalLookup query={q} />}
+          {q && !results.loading && !results.refreshing && <ExternalLookup key={q} query={q} autoOpen={!hasCloseMatch(q, results.data?.items ?? [])} />}
         </section>
       </div>
-    </div>
-  )
-}
-
-function ExternalLookup({ query }: { query: string }) {
-  const { user } = useAuth()
-  const toast = useToast()
-  const navigate = useNavigate()
-  const [open, setOpen] = useState(false)
-  const [importing, setImporting] = useState<string | null>(null)
-  const ext = useGet<{ results: ExternalResult[]; errors: string[] }>('/api/books/external-search', { q: query }, { enabled: open, ttl: TTL.long })
-
-  async function importIsbn(isbn: string) {
-    setImporting(isbn)
-    try {
-      const b = await api.post<BookDetail>('/api/books/import', { isbn })
-      toast.success(`Added “${b.title}” to the catalogue.`)
-      navigate(`/books/${b.id}`)
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setImporting(null)
-    }
-  }
-
-  return (
-    <div className="mt-10 border-t border-line pt-6">
-      {!open ? (
-        <button className="btn-outline max-w-full whitespace-normal" onClick={() => setOpen(true)}><Globe className="h-4 w-4 shrink-0" aria-hidden /> Search Open Library & Google Books for “{query}”</button>
-      ) : (
-        <div>
-          <h2 className="text-xl font-semibold">From public catalogues</h2>
-          <p className="mb-4 text-sm text-muted">Results from Open Library and Google Books. Importing by ISBN adds the book to the catalogue.</p>
-          {ext.loading && <Spinner label="Searching public catalogues" />}
-          {ext.error && <ErrorState error={ext.error} onRetry={ext.reload} />}
-          {ext.data?.errors.map((e) => <Notice key={e} tone="warn">{e}. Showing what the other source found.</Notice>)}
-          {ext.data && ext.data.results.length === 0 && <p className="text-sm text-muted">No matches found.</p>}
-          <ul className="mt-3 divide-y divide-line">
-            {ext.data?.results.map((r) => (
-              <li key={`${r.source}-${r.title}-${r.isbns[0]}`} className="flex flex-wrap items-center gap-3 py-3">
-                <div className="min-w-0 flex-1">
-                  <p className="user-text font-medium">{r.title} <span className="text-xs text-muted">({r.source.replace('_', ' ')})</span></p>
-                  <p className="text-sm text-muted">{r.authors.join(', ') || 'Unknown author'}{r.published_year ? ` · ${r.published_year}` : ''}{r.isbns[0] ? ` · ISBN ${r.isbns[0]}` : ''}</p>
-                </div>
-                {r.in_catalogue_book_id ? <Link to={`/books/${r.in_catalogue_book_id}`} className="btn-outline btn-sm">In catalogue</Link>
-                  : r.isbns[0] ? (user
-                    ? <button className="btn-forest btn-sm" disabled={importing !== null} onClick={() => importIsbn(r.isbns[0])}><BookPlus className="h-4 w-4" aria-hidden />{importing === r.isbns[0] ? 'Importing…' : 'Import'}</button>
-                    : <Link to="/login?next=/discover" className="btn-outline btn-sm">Log in to import</Link>)
-                    : <span className="text-xs text-muted">No ISBN to import</span>}
-                {r.info_url && <a href={r.info_url} target="_blank" rel="noopener noreferrer" className="link text-sm">Source</a>}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </div>
   )
 }

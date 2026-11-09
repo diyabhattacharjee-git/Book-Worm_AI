@@ -36,6 +36,8 @@ BAD_REQUEST_STATUSES = (400, 404, 413, 422)
 # Reasoning models spend completion tokens thinking before they answer.
 REASONING_HEADROOM = 512
 TRANSIENT_RETRY_DELAY_SECONDS = 0.5
+# Per-minute token limits clear within seconds, so a short wait beats failing the reader's message.
+SHORT_RATE_LIMIT_WAIT_SECONDS = 8
 RESPONSE_CACHE_TTL = timedelta(hours=6)
 
 
@@ -221,6 +223,10 @@ def complete(system: str, user: str, *, json_mode: bool = False, max_tokens: int
             try:
                 result = _CALLERS[provider](messages, json_mode, max_tokens, temperature)
             except Exception as exc:  # any provider failure -> maybe retry once, then the next provider
+                status, retry_after = _http_details(exc)
+                if attempt == 0 and status == 429 and retry_after and retry_after <= SHORT_RATE_LIMIT_WAIT_SECONDS:
+                    time.sleep(retry_after)
+                    continue
                 if attempt == 0 and _is_transient(exc):
                     time.sleep(TRANSIENT_RETRY_DELAY_SECONDS)
                     continue

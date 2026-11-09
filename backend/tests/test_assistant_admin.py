@@ -36,7 +36,7 @@ def test_logged_in_chat_persists_and_can_be_cleared(user_client, db):
     cid = r["conversation_id"]
     assert r["persisted"] and r["reply"]["tool"] == "similar_books"
     r2 = c.post("/api/assistant/chat", json={"message": "save the first one to my wishlist", "conversation_id": cid}).json()
-    assert r2["reply"]["tool"] == "save_to_wishlist" and "Saved" in r2["reply"]["text"]
+    assert r2["reply"]["tool"] == "save_to_wishlist" and "saved" in r2["reply"]["text"]
     shelf = c.get("/api/bookshelf").json()
     assert shelf["counts"].get("want_to_read") == 1
     conv = c.get(f"/api/assistant/conversations/{cid}").json()

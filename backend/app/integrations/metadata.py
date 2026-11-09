@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
+from itertools import zip_longest
 
 from sqlalchemy.orm import Session
 
@@ -18,8 +19,6 @@ from app.integrations.http import ProviderError, get_json
 OL_BASE = "https://openlibrary.org"
 GB_BASE = "https://www.googleapis.com/books/v1"
 OL_COVER = "https://covers.openlibrary.org/b"
-# Google's free quota is the scarce one: only spend it when Open Library found fewer results than this.
-GOOGLE_TOP_UP_BELOW = 5
 
 
 @dataclass
@@ -219,7 +218,7 @@ def gb_search(query: str, db: Session | None = None, limit: int = 10) -> list[Bo
     if not get_settings().enable_google_books:
         return []
     data = get_json(
-        "google_books", f"{GB_BASE}/volumes", params=_gb_params({"q": query, "maxResults": min(limit, 40)}),
+        "google_books", f"{GB_BASE}/volumes", params=_gb_params({"q": query, "maxResults": min(limit, 40), "printType": "books"}),
         db=db, cache_key=f"gb:search:{_query_key(query)}:{limit}", ttl=_ttl(),
     )
     return [_gb_item_to_meta(i) for i in (data or {}).get("items", [])]
@@ -241,19 +240,16 @@ def gb_by_isbn(isbn13: str, db: Session | None = None) -> BookMetadata | None:
 
 
 def search_metadata(query: str, db: Session | None = None, limit: int = 10) -> tuple[list[BookMetadata], list[str]]:
-    """Open Library first (no quota), then Google Books only when that came back thin.
+    """Google Books and Open Library together, alternating so both appear near the top.
 
-    A failing provider never hides the other's results, and an exhausted Google
-    quota simply means the Open Library results are what the reader sees."""
-    results: list[BookMetadata] = []
+    Searches are cached, so a repeat costs no quota. A failing provider never hides
+    the other's results: with Google's quota used up, Open Library still answers."""
+    found: list[list[BookMetadata]] = []
     errors: list[str] = []
-    try:
-        results.extend(ol_search(query, db, limit))
-    except ProviderError as exc:
-        errors.append(f"Open Library: {exc.message}")
-    if len(results) < GOOGLE_TOP_UP_BELOW:
+    for fn, name in ((gb_search, "Google Books"), (ol_search, "Open Library")):
         try:
-            results.extend(gb_search(query, db, limit))
+            found.append(fn(query, db, limit))
         except ProviderError as exc:
-            errors.append(f"Google Books: {exc.message}")
-    return results, errors
+            errors.append(f"{name}: {exc.message}")
+    merged = [item for group in zip_longest(*found) for item in group if item is not None]
+    return merged, errors

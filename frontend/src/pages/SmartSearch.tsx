@@ -1,9 +1,11 @@
 import { Sparkles, Wand2 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { BookCard, BookGrid } from '../components/books'
+import { ExternalLookup } from '../components/ExternalLookup'
 import { Badge, BookGridSkeleton, EmptyState, ErrorState, Notice, PageHeader } from '../components/ui'
 import { ApiError, api } from '../services/api'
 import type { BookSummary } from '../types'
+import { hasCloseMatch, looksLikeBookName } from '../utils/search'
 
 interface NLResult {
   query: Record<string, unknown>
@@ -24,6 +26,7 @@ const REFINEMENTS = ['Shorter', 'Longer', 'More technical', 'Simpler', 'Cheaper 
 
 export default function SmartSearch() {
   const [q, setQ] = useState('')
+  const [searched, setSearched] = useState('')
   const [refine, setRefine] = useState('')
   const [result, setResult] = useState<NLResult | null>(null)
   const [history, setHistory] = useState<string[]>([])
@@ -67,6 +70,7 @@ export default function SmartSearch() {
     e?.preventDefault()
     if (!text.trim()) return
     setQ(text)
+    setSearched(text.trim())
     setHistory([])
     void run({ query: text.trim() }, text.trim())
   }
@@ -118,7 +122,7 @@ export default function SmartSearch() {
             </div>
 
             {result.results.length === 0 ? (
-              <EmptyState title="No matching books">Try removing a constraint, or search the public catalogues from Discover.</EmptyState>
+              <EmptyState title="No matching books">Try removing a constraint, or search the public catalogues below.</EmptyState>
             ) : (
               <BookGrid>
                 {result.results.map((r) => (
@@ -126,6 +130,7 @@ export default function SmartSearch() {
                 ))}
               </BookGrid>
             )}
+            {searched && <ExternalLookup key={searched} query={searched} autoOpen={looksLikeBookName(searched) && !hasCloseMatch(searched, result.results.map((r) => r.book))} />}
           </div>
         )}
         {!loading && !result && !error && (

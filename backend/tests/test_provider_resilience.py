@@ -108,25 +108,31 @@ def _ol_doc(i):
     return {"key": f"/works/OL{i}W", "title": f"Book {i}", "author_name": ["A"], "isbn": []}
 
 
-def test_search_uses_google_only_to_top_up_and_falls_back(db, monkeypatch):
+def _gb_item(i):
+    return {"id": f"g{i}", "volumeInfo": {"title": f"Google {i}", "authors": ["G"]}}
+
+
+def test_search_shows_both_providers_and_falls_back(db, monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, "enable_open_library", True)
     monkeypatch.setattr(s, "enable_google_books", True)
 
-    def plenty(request, n):
-        assert "openlibrary" in str(request.url), "Open Library had enough, so Google's quota is left alone"
-        return httpx.Response(200, json={"docs": [_ol_doc(i) for i in range(8)]})
+    def both(request, n):
+        if "openlibrary" in str(request.url):
+            return httpx.Response(200, json={"docs": [_ol_doc(i) for i in range(8)]})
+        return httpx.Response(200, json={"items": [_gb_item(i) for i in range(8)]})
 
-    FakeApi(monkeypatch, plenty)
+    FakeApi(monkeypatch, both)
     results, errors = metadata.search_metadata("Popular Book", db)
-    assert len(results) == 8 and errors == []
+    assert errors == [] and len(results) == 16
+    assert [r.source for r in results[:4]] == ["google_books", "open_library", "google_books", "open_library"], "both near the top"
 
-    def thin(request, n):
+    def out_of_quota(request, n):
         if "openlibrary" in str(request.url):
             return httpx.Response(200, json={"docs": [_ol_doc(1)]})
         return httpx.Response(429, json=GOOGLE_DAILY)
 
-    FakeApi(monkeypatch, thin)
+    FakeApi(monkeypatch, out_of_quota)
     results, errors = metadata.search_metadata("Rare Book", db)
     assert len(results) == 1, "Open Library's results survive Google being out of quota"
     assert errors == ["Google Books: daily limit reached"]

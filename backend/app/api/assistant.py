@@ -86,7 +86,7 @@ def chat(body: ChatIn, user: User | None = Depends(get_current_user_optional), d
     except assistant.AssistantUnavailable as exc:
         # Nothing is saved, so the reader can retry the same message without duplicating it.
         retry = exc.retry_after or DEFAULT_RETRY_SECONDS
-        raise HTTPException(status_code=503, detail="The assistant is unavailable right now. Please try again shortly.",
+        raise HTTPException(status_code=503, detail="I'm sorry, I can't answer just now. Please try again in a moment.",
                             headers={"Retry-After": str(retry)})
     ctx = _clean_context(ctx)
     text = body.message.strip()

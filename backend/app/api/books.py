@@ -49,6 +49,8 @@ from app.services.users import record_interaction
 
 router = APIRouter(tags=["books"])
 
+EXTERNAL_RESULT_LIMIT = 20
+
 
 def _get_book(db: Session, book_id: int) -> Book:
     book = db.get(Book, book_id)
@@ -140,13 +142,13 @@ def external_search(q: str = Query(..., min_length=2, max_length=200), db: Sessi
         out.append(ExternalSearchResult(title=m.title, authors=m.authors, published_year=m.published_year,
                                         isbns=m.isbns[:3], cover_url=m.cover_url, source=m.source, info_url=m.info_url,
                                         in_catalogue_book_id=next((local[i] for i in m.isbns if i in local), None)))
-    return {"results": [r.model_dump() for r in out[:15]], "errors": errors}
+    return {"results": [r.model_dump() for r in out[:EXTERNAL_RESULT_LIMIT]], "errors": errors}
 
 
 @router.post("/books/import", response_model=BookDetail, status_code=201,
              dependencies=[Depends(rate_limit("import", 20, 3600))])
 def import_book(body: ImportIsbnIn, _: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    book, errors = import_by_isbn(db, body.isbn)
+    book, errors = import_by_isbn(db, body.isbn, prefer=body.source)
     if not book:
         raise HTTPException(status_code=404, detail="; ".join(errors))
     return book_detail(db, book)

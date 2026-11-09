@@ -9,7 +9,9 @@ import { ConfirmProvider } from '../contexts/ConfirmContext'
 import { ToastProvider } from '../contexts/ToastContext'
 import Assistant from '../pages/Assistant'
 import BookDetail from '../pages/BookDetail'
+import Discover from '../pages/Discover'
 import SellBook from '../pages/SellBook'
+import SmartSearch from '../pages/SmartSearch'
 import Todos from '../pages/Todos'
 import { clearCache } from '../services/queryCache'
 import { REVIEW_MAX_LENGTH } from '../utils/validation'
@@ -279,12 +281,13 @@ describe('Assistant', () => {
     expect(attempt).toBe(2)
   })
 
-  it('keeps the conversation in the page flow instead of a nested scroller', async () => {
+  it('scrolls the conversation inside the chat panel and keeps the message box outside it', async () => {
     server(() => undefined, null)
     show('/assistant', '/assistant', <Assistant />)
     const section = await screen.findByRole('region', { name: /chat with/i })
-    expect(section.querySelector('.overflow-y-auto')).toBeNull()
-    expect(section.querySelector('form')?.className).toContain('sticky')
+    const conversation = screen.getByLabelText('Conversation')
+    expect(conversation.className).toContain('overflow-y-auto')
+    expect(conversation.contains(section.querySelector('form'))).toBe(false)
   })
 
   it('blocks a message over the limit', async () => {
@@ -297,3 +300,69 @@ describe('Assistant', () => {
     expect(calls(spy, '/assistant/chat', 'POST')).toBe(0)
   })
 })
+
+describe('Books the catalogue does not hold', () => {
+  const book = (id: number, title: string, authors = ['Someone Else'], genres: string[] = []) => ({
+    id, title, subtitle: null, authors, cover_url: null, genres, first_published_year: null, page_count: null, language: null,
+    ratings: { app_average: null, app_count: 0, external_average: null, external_count: null, external_source: null },
+    is_sample: false, used_listing_count: 0, lowest_used_price: null, lowest_used_currency: null,
+  })
+  const LOOSE = [book(1, 'Deep Work'), book(2, 'Dune'), book(3, 'The Alchemist')]
+  const LIVE = '/api/books/external-search'
+  const live = { results: [{ title: 'Piranesi', authors: ['Susanna Clarke'], published_year: 2020, isbns: ['9781635577808'], cover_url: null, source: 'google_books', info_url: null, in_catalogue_book_id: null }], errors: [] }
+
+  function discover(items: ReturnType<typeof book>[]) {
+    return server((url) => {
+      if (url.includes(LIVE)) return json(200, live)
+      if (url.includes('/api/books/facets')) return json(200, { genres: [], languages: [], formats: [], year_range: [null, null] })
+      if (url.includes('/api/books')) return json(200, { items, total: items.length, page: 1, page_size: 20 })
+    }, null)
+  }
+
+  function smart(items: ReturnType<typeof book>[]) {
+    return server((url, method) => {
+      if (url.includes(LIVE)) return json(200, live)
+      if (url.includes('/api/books/nl-search') && method === 'POST') return json(200, { query: {}, interpreted_as: [], results: items.map((b) => ({ book: b, score: 1, semantic_similarity: 1, why: [] })), search_backend: 'x', notes: [] })
+    }, null)
+  }
+
+  it('Discover searches live when the results are only loose matches', async () => {
+    discover(LOOSE)
+    show('/discover?q=piranesi', '/discover', <Discover />)
+    expect(await screen.findByText('Google Books')).toBeInTheDocument()
+  })
+
+  it('Discover spends no live search when the title is already there', async () => {
+    const spy = discover([book(1, "Harry Potter and the Philosopher's Stone", ['J. K. Rowling'])])
+    show('/discover?q=harry%20potter%20philosophers%20stone', '/discover', <Discover />)
+    expect(await screen.findByRole('button', { name: /Search Google Books/ })).toBeInTheDocument()
+    expect(calls(spy, LIVE)).toBe(0)
+  })
+
+  it('Discover treats an author or genre as a match', async () => {
+    const spy = discover([book(1, 'Thinking, Fast and Slow', ['Daniel Kahneman'], ['Psychology'])])
+    show('/discover?q=kahneman', '/discover', <Discover />)
+    await screen.findByRole('button', { name: /Search Google Books/ })
+    expect(calls(spy, LIVE)).toBe(0)
+  })
+
+  it('Smart Search looks up a book name it does not hold', async () => {
+    smart(LOOSE)
+    show('/search', '/search', <SmartSearch />)
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText('Your request'), 'Piranesi')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    expect(await screen.findByText('Google Books')).toBeInTheDocument()
+  })
+
+  it('Smart Search does not send a plain-language request to public catalogues by itself', async () => {
+    const spy = smart(LOOSE)
+    show('/search', '/search', <SmartSearch />)
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText('Your request'), 'I want a short inspiring book')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    expect(await screen.findByRole('button', { name: /Search Google Books/ })).toBeInTheDocument()
+    expect(calls(spy, LIVE)).toBe(0)
+  })
+})
+
