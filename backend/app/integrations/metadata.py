@@ -18,6 +18,8 @@ from app.integrations.http import ProviderError, get_json
 OL_BASE = "https://openlibrary.org"
 GB_BASE = "https://www.googleapis.com/books/v1"
 OL_COVER = "https://covers.openlibrary.org/b"
+# Google's free quota is the scarce one: only spend it when Open Library found fewer results than this.
+GOOGLE_TOP_UP_BELOW = 5
 
 
 @dataclass
@@ -60,6 +62,11 @@ def _ttl() -> timedelta:
     return timedelta(hours=get_settings().metadata_cache_ttl_hours)
 
 
+def _query_key(query: str) -> str:
+    """Case and spacing don't change the answer, so they must not create a new cache entry."""
+    return " ".join(query.lower().split())
+
+
 # ---------------------------------------------------------------- Open Library
 def _ol_doc_to_meta(doc: dict) -> BookMetadata:
     isbns = [i for i in (to_isbn13(x) for x in (doc.get("isbn") or [])[:40]) if i]
@@ -96,7 +103,7 @@ def ol_search(query: str, db: Session | None = None, limit: int = 10) -> list[Bo
         f"{OL_BASE}/search.json",
         params={"q": query, "limit": limit, "fields": fields},
         db=db,
-        cache_key=f"ol:search:{query.lower()}:{limit}",
+        cache_key=f"ol:search:{_query_key(query)}:{limit}",
         ttl=_ttl(),
     )
     return [_ol_doc_to_meta(d) for d in (data or {}).get("docs", [])]
@@ -213,7 +220,7 @@ def gb_search(query: str, db: Session | None = None, limit: int = 10) -> list[Bo
         return []
     data = get_json(
         "google_books", f"{GB_BASE}/volumes", params=_gb_params({"q": query, "maxResults": min(limit, 40)}),
-        db=db, cache_key=f"gb:search:{query.lower()}:{limit}", ttl=_ttl(),
+        db=db, cache_key=f"gb:search:{_query_key(query)}:{limit}", ttl=_ttl(),
     )
     return [_gb_item_to_meta(i) for i in (data or {}).get("items", [])]
 
@@ -234,12 +241,19 @@ def gb_by_isbn(isbn13: str, db: Session | None = None) -> BookMetadata | None:
 
 
 def search_metadata(query: str, db: Session | None = None, limit: int = 10) -> tuple[list[BookMetadata], list[str]]:
-    """Query every enabled provider; one failing provider never hides the other."""
+    """Open Library first (no quota), then Google Books only when that came back thin.
+
+    A failing provider never hides the other's results, and an exhausted Google
+    quota simply means the Open Library results are what the reader sees."""
     results: list[BookMetadata] = []
     errors: list[str] = []
-    for fn, name in ((ol_search, "Open Library"), (gb_search, "Google Books")):
+    try:
+        results.extend(ol_search(query, db, limit))
+    except ProviderError as exc:
+        errors.append(f"Open Library: {exc.message}")
+    if len(results) < GOOGLE_TOP_UP_BELOW:
         try:
-            results.extend(fn(query, db, limit))
+            results.extend(gb_search(query, db, limit))
         except ProviderError as exc:
-            errors.append(f"{name}: {exc.message}")
+            errors.append(f"Google Books: {exc.message}")
     return results, errors

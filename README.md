@@ -10,14 +10,14 @@ its evidence and refusing to guess when data is thin.
 Google Books keys, eBay and sentence-transformer embeddings are all *optional*; without any of them the app runs
 fully offline in a clearly labelled deterministic mode. (Running locally is free; public hosting and third-party
 API quotas depend on providers' current free tiers.)
-
+ 
 | | |
 |---|---|
 | Frontend | React 19, Vite, TypeScript, Tailwind CSS v4, React Router 7, Lucide, Vitest + Testing Library |
 | Backend | Python 3.11, FastAPI, Pydantic 2, SQLAlchemy 2, Alembic, PyJWT, bcrypt, httpx, Pillow |
 | ML / agents | scikit-learn (TF-IDF), NumPy/SciPy, LangGraph; optional Groq SDK, Hugging Face Hub, Ollama, sentence-transformers |
 | Data | SQLite locally, PostgreSQL (Neon) in production; photos in the database or Cloudinary; Open Library + Google Books metadata; optional eBay Browse API |
-| Tests | 94 backend tests (pytest, SQLite and PostgreSQL) · 13 frontend tests (Vitest) · all run offline |
+| Tests | 188 backend tests (pytest, SQLite and PostgreSQL) · 50 frontend tests (Vitest) · all run offline |
 
 ## Quick start
 
@@ -66,11 +66,13 @@ Full instructions, the free **Vercel + Neon** deployment and a troubleshooting t
 | 8 | Cold start for users and new books | ✅ | Mode is labelled in the UI |
 | 9 | Admin recommendation dashboard: P@K, R@K, NDCG@K, coverage, diversity, popularity concentration, cold-start | ✅ | Temporal hold-out on real users only; shows “Not enough evaluation data” until enough readers exist |
 | 10 | Adaptive recs, preference editing, reset learned preferences, delete history | ✅ | Recency decay, on-demand refit |
-| 11 | Conversational assistant with tools (search, recommend, similar, compare, used copies, save, plans), multi-turn context | ✅ | Rules first; optional validated LLM routing/phrasing |
+| 11 | Conversational assistant with tools (search, recommend, similar, compare, used copies, save, plans), multi-turn context | ✅ | Groq `openai/gpt-oss-120b` with conversation history; at most one model call per message; real catalogue matches, labelled, if the model is unavailable |
 | 12 | Book comparison with evidence-based advice, “Not available” for missing fields | ✅ | |
 | 13 | Reading-plan generator with progress, rescheduling and .ics export | ✅ | No server reminders: export to your own calendar |
+| 13a | To-do list: add, edit, complete, delete, due dates, duplicate protection | ✅ | Saved to your account |
 | 14 | New-copy offers via provider adapters | ✅ / ⚠️ | Only real prices returned by sources (Google Play Books prices, eBay “new”). Often none are available; the page says so |
 | 15 | Used-book search across community + eBay | ✅ / ⚠️ | eBay requires your own free developer keys; otherwise community only, clearly stated |
+| 15a | Seller tools for eBay: live price check, connect your account, publish / update / end listings | ✅ / ⚠️ | Price check needs the keys above; publishing also needs `EBAY_RUNAME` |
 | 16 | Accounts: email-OTP sign-up, username/email + password, email-code sign-in, Google sign-in, password reset; seller profiles, avatar, privacy controls | ✅ | Email needs SMTP; Google needs a client ID |
 | 17 | Sell a book: create/edit/deactivate/reactivate/mark sold/delete, up to 6 validated photos | ✅ | Local disk, the database (automatic on Vercel) or Cloudinary |
 | 18 | Buyer experience: browse/filter/sort, favourites, private inquiries & replies, reports, same-book comparison | ✅ | No payments by design |
@@ -110,7 +112,7 @@ docker-compose.yml (optional)
 ## Running tests
 
 ```bash
-cd backend  && pip install -r requirements-dev.txt && .venv/Scripts/python -m pytest -q   # 94 tests, temporary DB, no network
+cd backend  && pip install -r requirements-dev.txt && .venv/Scripts/python -m pytest -q   # 188 tests, temporary DB, no network
 # Against Postgres: set TEST_DATABASE_URL=postgresql://... (an empty, disposable database)
 cd frontend && npm test && npm run typecheck && npm run build
 ```

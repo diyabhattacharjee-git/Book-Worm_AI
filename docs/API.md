@@ -138,7 +138,7 @@ Conventions:
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/assistant/chat` | Chat |
+| `POST` | `/api/assistant/chat` | Chat (503 + `Retry-After` when no model can answer and there's nothing real to show) |
 | `DELETE` | `/api/assistant/conversations` | Clear Conversations |
 | `GET` | `/api/assistant/conversations` | List Conversations |
 | `DELETE` | `/api/assistant/conversations/{conversation_id}` | Delete Conversation |
@@ -168,3 +168,27 @@ Conventions:
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/health` | Health |
+
+## To-do list
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/todos` | List your tasks |
+| `POST` | `/api/todos` | Create (409 if the same task is already open) |
+| `PATCH` | `/api/todos/{id}` | Edit title, notes, due date or completion |
+| `DELETE` | `/api/todos/{id}` | Delete one |
+| `DELETE` | `/api/todos/completed` | Delete all finished tasks |
+
+## eBay seller tools
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/ebay/status` | Which eBay features this site offers, and your publications |
+| `GET` | `/api/ebay/market-check` | Current eBay asking prices for a book (cached) |
+| `GET` | `/api/ebay/connect` | eBay consent URL for the signed-in seller |
+| `GET` | `/api/ebay/callback` | Return from eBay after consent |
+| `DELETE` | `/api/ebay/account` | Disconnect (409 while listings are live) |
+| `GET` | `/api/ebay/seller/setup` | Your eBay policies and locations |
+| `POST` | `/api/ebay/seller/location` | Add a shipping location |
+| `POST` | `/api/ebay/listings/{id}/publish` | Publish or update a listing on eBay |
+| `POST` | `/api/ebay/listings/{id}/end` | End it on eBay |

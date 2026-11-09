@@ -36,5 +36,5 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         if request.url.path.startswith(("/uploads/", "/api/media/")):
             response.headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; sandbox"
-            response.headers["Cache-Control"] = "public, max-age=86400"
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"  # names are random and never reused
         return response

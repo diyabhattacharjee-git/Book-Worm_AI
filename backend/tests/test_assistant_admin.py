@@ -72,7 +72,8 @@ def test_admin_moderation_flow(admin_client, user_client, other_client, db):
     seller, _ = user_client
     reporter, _ = other_client
     lid = seller.post("/api/marketplace/listings", json={"title": "Dune", "author": "Frank Herbert", "condition": "good",
-                                                         "price_amount": 300, "delivery": "pickup"}).json()["id"]
+                                                         "price_amount": 300, "delivery": "pickup", "location_city": "Pune",
+                                                         "description": "Good reading copy with a creased spine."}).json()["id"]
     reporter.post(f"/api/marketplace/listings/{lid}/report", json={"reason": "fraud", "details": "fake"})
     reports = a.get("/api/admin/reports").json()["listing_reports"]
     assert any(r["listing_id"] == lid for r in reports)

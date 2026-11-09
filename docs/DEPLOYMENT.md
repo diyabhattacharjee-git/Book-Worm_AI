@@ -74,6 +74,20 @@ which BookWorm does at `/api/ebay/account-deletion` (it deletes that seller's ca
    (Cert ID, starts with `PRD-`) and `EBAY_ENVIRONMENT=production` on Vercel, then redeploy.
 4. Check `/api/health` → `marketplace_providers.ebay: true`, and search a used book.
 
+**Seller tools (publishing listings to eBay).** With the keys above, sellers get a price check on the listing form.
+To let them publish too:
+
+1. In the eBay developer portal open **User Tokens → Get a Token from eBay via Your Application** and create a
+   redirect URL name (**RuName**). Set its **auth accepted URL** to `https://<your-site>/api/ebay/callback` and its
+   declined URL to `https://<your-site>/seller?tab=ebay&ebay=denied`.
+2. Set `EBAY_RUNAME=<that RuName>` and `PUBLIC_BASE_URL=https://<your-site>`, then redeploy. The eBay tab in the seller
+   dashboard then offers **Connect eBay**.
+3. Each seller needs business policies (shipping, payment, returns) on their own eBay account. eBay's own listing
+   fees and rules apply to them; BookWorm charges nothing and stores only their encrypted refresh token.
+
+Sandbox keys work the same way and only ever create test listings. A listing sold, hidden or removed on BookWorm is
+ended on eBay automatically.
+
 Prices come from `EBAY_MARKETPLACE_ID` (default `EBAY_US`, in USD). They are shown in their own currency and are not
 mixed into INR estimates unless you set `FX_RATES_JSON`, e.g. `{"USD_INR": 88.0}`.
 
@@ -159,7 +173,7 @@ Docker is not required for anything.
 | 403 “Missing X-Requested-With header” | Call the API through the frontend client or send that header (CSRF protection). |
 | 429 Too many requests | Wait a minute; limits are per IP and in memory. |
 | Book covers show the placeholder | No cover exists on Open Library, or you're offline; that's expected. |
-| Google Books “rate limited” in notes | The keyless shared quota is exhausted; set `GOOGLE_BOOKS_API_KEY` or ignore it (Open Library is used). |
+| Google Books “daily limit reached” in notes | Its quota is used up, so calls pause until the daily reset and Open Library results are shown. Without a key the shared quota is often empty: set `GOOGLE_BOOKS_API_KEY`. (Open Library is used). |
 | eBay shows “not configured” / “access denied” | Add keys; production keys need Browse API access; sandbox returns only test items. |
 | Assistant says “deterministic” | No LLM configured or all are cooling down after errors; everything still works. Check `/api/marketplace/providers/status`. |
 | “Not enough evaluation data” in admin | Expected until ≥ 5 real users have rated or finished ≥ 5 books. |

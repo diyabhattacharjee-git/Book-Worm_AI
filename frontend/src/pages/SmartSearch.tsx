@@ -1,5 +1,5 @@
 import { Sparkles, Wand2 } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { BookCard, BookGrid } from '../components/books'
 import { Badge, BookGridSkeleton, EmptyState, ErrorState, Notice, PageHeader } from '../components/ui'
 import { ApiError, api } from '../services/api'
@@ -30,17 +30,36 @@ export default function SmartSearch() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<ApiError | null>(null)
 
+  const abortRef = useRef<AbortController | null>(null)
+  const seenRef = useRef(new Map<string, NLResult>())
+  useEffect(() => () => abortRef.current?.abort(), [])
+
   async function run(body: object, label: string) {
+    const cacheKey = JSON.stringify(body)
+    const known = seenRef.current.get(cacheKey)
+    if (known) {
+      abortRef.current?.abort()
+      setLoading(false)
+      setError(null)
+      setResult(known)
+      setHistory((h) => [...h, label])
+      return
+    }
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     setLoading(true)
     setError(null)
     try {
-      const r = await api.post<NLResult>('/api/books/nl-search', body)
+      const r = await api.post<NLResult>('/api/books/nl-search', body, { signal: controller.signal })
+      seenRef.current.set(cacheKey, r)
       setResult(r)
       setHistory((h) => [...h, label])
     } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') return
       setError(e as ApiError)
     } finally {
-      setLoading(false)
+      if (abortRef.current === controller) setLoading(false)
     }
   }
 
