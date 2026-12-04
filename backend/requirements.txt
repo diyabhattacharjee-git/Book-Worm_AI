@@ -20,6 +20,7 @@ pillow==12.3.0
 # ML / recommendation
 numpy==2.4.6
 scikit-learn==1.9.1
+scipy==1.17.1
 
 # Agents and optional LLM providers (all optional at runtime)
 langgraph==1.2.14
