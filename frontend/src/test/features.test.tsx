@@ -15,6 +15,7 @@ import SellBook from '../pages/SellBook'
 import SellerDashboard from '../pages/SellerDashboard'
 import SmartSearch from '../pages/SmartSearch'
 import Todos from '../pages/Todos'
+import UsedSearch from '../pages/UsedSearch'
 import { clearCache } from '../services/queryCache'
 import { REVIEW_MAX_LENGTH } from '../utils/validation'
 
@@ -31,7 +32,6 @@ function server(handler: Handler, user: unknown = USER) {
     const url = String(input)
     const method = init?.method ?? 'GET'
     if (url.endsWith('/api/auth/session')) return json(200, { user })
-    if (url.includes('/api/ebay/status')) return json(200, { market_check: false, seller_tools: false, connected: false, test_environment: false, marketplace: 'EBAY_US', currency: 'USD', publications: [] })
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
     return handler(url, method, body) ?? json(404, { detail: `unhandled ${method} ${url}` })
   })
@@ -218,7 +218,6 @@ describe('Sell a book', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input)
       if (url.endsWith('/api/auth/session')) return json(200, { user: USER })
-      if (url.includes('/api/ebay/status')) return json(200, { market_check: false, seller_tools: false, connected: false, test_environment: false, marketplace: 'EBAY_US', currency: 'USD', publications: [] })
       if (init?.method === 'POST') {
         n += 1
         await gate
@@ -242,33 +241,99 @@ describe('Sell a book', () => {
 })
 
 describe('Assistant', () => {
-  const reply = (text: string) => ({ conversation_id: null, context: { history: [] }, reply: { text, tool: 'chat', routed_by: 'llm', source: 'llm', payloads: [], suggestions: [] } })
+  const reply = (text: string, extra: Record<string, unknown> = {}) => ({ conversation_id: null, context: { history: [] }, reply: { text, tool: 'chat', routed_by: 'llm', source: 'llm', payloads: [], suggestions: [], ...extra } })
+  const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+  const sse = (...frames: string[]) => new Response(': stream open\n\n' + frames.join(''), { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+  // The reply also goes to a screen-reader announcement, so look inside the conversation itself.
+  const convo = () => within(screen.getByLabelText('Conversation'))
+  /** A stream the test feeds by hand, to see what the page shows while a reply is still arriving. */
+  function liveStream() {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start(c) { controller = c } })
+    const enc = new TextEncoder()
+    return {
+      response: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+      push: (event: string, data: unknown) => controller.enqueue(enc.encode(frame(event, data))),
+      end: () => controller.close(),
+      fail: (e: unknown) => controller.error(e),
+    }
+  }
 
-  it('sends once, shows the answer and passes context back', async () => {
+  it('sends once, streams the answer and passes context back', async () => {
     const bodies: unknown[] = []
     server((url, method, body) => {
-      if (url.includes('/assistant/chat') && method === 'POST') {
+      if (url.endsWith('/assistant/chat/stream') && method === 'POST') {
         bodies.push(body)
-        return json(200, reply(`Answer ${bodies.length}`))
+        const text = `Answer ${bodies.length}`
+        return sse(frame('start', { persisted: false }), frame('delta', { text: 'Answer ' }), frame('delta', { text: String(bodies.length) }), frame('done', reply(text)))
       }
     }, null)
     show('/assistant', '/assistant', <Assistant />)
     const user = userEvent.setup()
     const box = await screen.findByLabelText('Message')
     await user.type(box, 'What is Dune about?{Enter}')
-    await screen.findByText('Answer 1')
+    await convo().findByText('Answer 1')
     await user.type(screen.getByLabelText('Message'), 'Is it long?{Enter}')
-    await screen.findByText('Answer 2')
+    await convo().findByText('Answer 2')
     expect(bodies).toHaveLength(2)
     expect((bodies[1] as { context: unknown }).context).toEqual({ history: [] })
   })
 
-  it('offers a retry after a failure without duplicating the message', async () => {
+  it('shows text while it is still arriving, then a single finished reply', async () => {
+    const live = liveStream()
+    server((url, method) => (url.endsWith('/assistant/chat/stream') && method === 'POST' ? live.response : undefined), null)
+    show('/assistant', '/assistant', <Assistant />)
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Message'), 'Tell me about mysteries{Enter}')
+    expect(await screen.findByRole('status')).toHaveTextContent('Thinking')
+    live.push('start', { persisted: false })
+    live.push('status', { text: 'Checking your bookshelf…' })
+    expect(await convo().findByText('Checking your bookshelf…')).toBeInTheDocument()
+    live.push('delta', { text: 'A good mystery ' })
+    expect(await screen.findByText(/A good mystery/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop the reply' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send message' })).not.toBeInTheDocument()
+    live.push('delta', { text: 'plays **fair**.' })
+    live.push('done', reply('A good mystery plays **fair**.'))
+    live.end()
+    const strong = await convo().findByText('fair')
+    expect(strong.tagName).toBe('STRONG')
+    const section = screen.getByRole('region', { name: /chat with/i })
+    expect(section.querySelectorAll('[data-role="assistant"]')).toHaveLength(1)
+    expect(within(section).queryByText(/\*\*/)).toBeNull()
+    await screen.findByRole('button', { name: 'Send message' })
+  })
+
+  it('stops a reply on request and keeps what was already shown', async () => {
+    const live = liveStream()
+    let signal: AbortSignal | undefined
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input).endsWith('/api/auth/session')) return json(200, { user: null })
+      signal = init?.signal ?? undefined
+      signal?.addEventListener('abort', () => live.fail(new DOMException('Aborted', 'AbortError')))
+      return live.response
+    })
+    show('/assistant', '/assistant', <Assistant />)
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Message'), 'Tell me a long story{Enter}')
+    live.push('delta', { text: 'Once upon a time' })
+    await screen.findByText(/Once upon a time/)
+    await user.click(screen.getByRole('button', { name: 'Stop the reply' }))
+    expect(signal?.aborted).toBe(true)
+    expect(await screen.findByText('You stopped this reply.')).toBeInTheDocument()
+    expect(screen.getByText(/Once upon a time/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /not sent/i })).toBeNull()
+    await screen.findByRole('button', { name: 'Send message' })
+  })
+
+  it('offers a retry after an error event without duplicating the message', async () => {
     let attempt = 0
     server((url, method) => {
-      if (url.includes('/assistant/chat') && method === 'POST') {
+      if (url.endsWith('/assistant/chat/stream') && method === 'POST') {
         attempt += 1
-        return attempt === 1 ? new Response(JSON.stringify({ detail: 'The assistant is unavailable right now.' }), { status: 503, headers: { 'Retry-After': '30', 'Content-Type': 'application/json' } }) : json(200, reply('Recovered'))
+        return attempt === 1
+          ? sse(frame('start', { persisted: false }), frame('error', { message: 'I\u2019m sorry, I can\u2019t answer just now.', retry_after: 30 }))
+          : sse(frame('delta', { text: 'Recovered' }), frame('done', reply('Recovered')))
       }
     }, null)
     show('/assistant', '/assistant', <Assistant />)
@@ -277,10 +342,57 @@ describe('Assistant', () => {
     const retry = await screen.findByRole('button', { name: /not sent/i })
     expect(screen.getByRole('alert')).toHaveTextContent('about 30 seconds')
     await user.click(retry)
-    await screen.findByText('Recovered')
+    await convo().findByText('Recovered')
     const section = screen.getByRole('region', { name: /chat with/i })
     expect(within(section).getAllByText('Hello there')).toHaveLength(1)
+    expect(section.querySelectorAll('[data-role="assistant"]')).toHaveLength(1)
     expect(attempt).toBe(2)
+  })
+
+  it('treats a rate limit before streaming as a normal error', async () => {
+    server((url, method) => (url.endsWith('/assistant/chat/stream') && method === 'POST'
+      ? new Response(JSON.stringify({ detail: 'Too many requests' }), { status: 429, headers: { 'Retry-After': '12', 'Content-Type': 'application/json' } })
+      : undefined), null)
+    show('/assistant', '/assistant', <Assistant />)
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Message'), 'Hi{Enter}')
+    await screen.findByRole('button', { name: /not sent/i })
+    expect(screen.getByRole('alert')).toHaveTextContent('about 12 seconds')
+  })
+
+  it('a stream that ends without finishing is reported, keeping the partial text', async () => {
+    server((url, method) => (url.endsWith('/assistant/chat/stream') && method === 'POST'
+      ? sse(frame('start', { persisted: false }), frame('delta', { text: 'Half an answ' }))
+      : undefined), null)
+    show('/assistant', '/assistant', <Assistant />)
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Message'), 'Hi{Enter}')
+    expect(await screen.findByText('This reply was cut off.')).toBeInTheDocument()
+    expect(screen.getByText(/Half an answ/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /not sent/i })).toBeInTheDocument()
+  })
+
+  it('renders model text as text, never as HTML', async () => {
+    server((url, method) => (url.endsWith('/assistant/chat/stream') && method === 'POST'
+      ? sse(frame('done', reply('<img src=x onerror="alert(1)"> **hi**')))
+      : undefined), null)
+    show('/assistant', '/assistant', <Assistant />)
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Message'), 'Hi{Enter}')
+    await convo().findByText('hi')
+    const section = screen.getByRole('region', { name: /chat with/i })
+    expect(section.querySelector('img[src="x"]')).toBeNull()
+    expect(convo().getByText(/<img src=x/)).toBeInTheDocument()
+  })
+
+  it('refreshes the bookshelf after the assistant changes it', async () => {
+    const shelfReply = reply('Done! I\u2019ve saved \u201cDune\u201d to your bookshelf as Want to read.', {
+      tool: 'save_to_wishlist', payloads: [{ type: 'action', action: 'shelf', status: 'want_to_read', book_ids: [7] }] })
+    server((url, method) => (url.endsWith('/assistant/chat/stream') && method === 'POST' ? sse(frame('done', { ...shelfReply, conversation_id: 4, context: null })) : undefined))
+    show('/assistant', '/assistant', <Assistant />)
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Message'), 'Add Dune to my bookshelf{Enter}')
+    expect(await screen.findByRole('link', { name: 'View your bookshelf' })).toHaveAttribute('href', '/shelf')
   })
 
   it('scrolls the conversation inside the chat panel and keeps the message box outside it', async () => {
@@ -300,6 +412,22 @@ describe('Assistant', () => {
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(calls(spy, '/assistant/chat', 'POST')).toBe(0)
+  })
+
+  it('ignores a second submit while a reply is streaming', async () => {
+    const live = liveStream()
+    const spy = server((url, method) => (url.endsWith('/assistant/chat/stream') && method === 'POST' ? live.response : undefined), null)
+    show('/assistant', '/assistant', <Assistant />)
+    const box = await screen.findByLabelText('Message')
+    fireEvent.change(box, { target: { value: 'First' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.change(box, { target: { value: 'Second' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await screen.findByRole('button', { name: 'Stop the reply' })
+    expect(calls(spy, '/assistant/chat/stream', 'POST')).toBe(1)
+    live.push('done', reply('Only one'))
+    live.end()
+    await convo().findByText('Only one')
   })
 })
 
@@ -377,38 +505,55 @@ describe('Privacy policy', () => {
   })
 })
 
-describe('eBay books tab', () => {
-  const STATUS = { market_check: true, seller_tools: false, connected: true, test_environment: false, marketplace: 'EBAY_US', currency: 'USD' }
-  const copy = { title: 'Wings of Fire used copy', price: 9.5, currency: 'USD', condition: 'good', shipping_cost: 0, shipping_known: true, url: 'https://www.ebay.com/itm/1', image_url: null, location: 'Austin', country: 'US' }
+describe('Community marketplace only', () => {
   const listing = { id: 1, status: 'active', title: 'Wings of Fire', images: [], cover_url: null, condition: 'good', price_amount: 200, currency: 'INR', created_at: '2026-11-09T10:00:00Z' }
+  const external = (spy: ReturnType<typeof server>) =>
+    spy.mock.calls.filter(([u]) => /ebay|amazon|flipkart/i.test(String(u))).length
 
-  function dashboard() {
-    return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const url = String(input)
-      if (url.endsWith('/api/auth/session')) return json(200, { user: USER })
-      if (url.includes('/api/ebay/status')) return json(200, STATUS)
-      if (url.includes('/api/ebay/used-books')) return json(200, { query: 'Wings of Fire', test_environment: false, items: [copy] })
-      if (url.includes('/api/ebay/account') && init?.method === 'DELETE') return json(204, null)
+  it('shows no eBay tab on the seller dashboard, even for an old ?tab=ebay link', async () => {
+    const spy = server((url) => {
       if (url.includes('/api/marketplace/seller-dashboard')) return json(200, { listings: [listing], counts: { active: 1 }, total_views: 0, open_inquiries: 0, inquiries: [], disclaimer: 'x' })
-      return json(404, { detail: url })
+      return undefined
     })
-  }
-
-  it('shows second-hand eBay books for the seller\'s listing and offers no publishing', async () => {
-    const spy = dashboard()
     show('/seller?tab=ebay', '/seller', <SellerDashboard />)
-    expect(await screen.findByRole('link', { name: 'Wings of Fire used copy' })).toHaveAttribute('href', copy.url)
-    expect(String(spy.mock.calls.find(([u]) => String(u).includes('/used-books'))?.[0])).toContain('q=Wings')
-    expect(screen.getByText('Free shipping · Austin, US')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Connect eBay|Publish/ })).toBeNull()
+    expect(await screen.findByRole('link', { name: 'Wings of Fire' })).toHaveAttribute('href', '/marketplace/listings/1')
+    expect(screen.queryByText(/ebay/i)).toBeNull()
+    expect(external(spy)).toBe(0)
   })
 
-  it('still lets a connected seller disconnect', async () => {
-    const spy = dashboard()
-    show('/seller?tab=ebay', '/seller', <SellerDashboard />)
+  it('checks a fair price against community listings only and never invents one', async () => {
+    const estimate = { status: 'insufficient_data', currency: 'INR', condition: 'good', low: null, median: null, high: null, n_comparables: 1, tier: null, confidence: null, confidence_score: null, sources: { community: 1 }, comparables: [], excluded_other_currency: 0, limitations: [], explanation: 'x' }
+    const spy = server((url, method) => {
+      if (url.includes('/api/marketplace/estimate-price') && method === 'POST') return json(200, { estimate })
+      return undefined
+    })
+    show('/sell', '/sell', <SellBook />)
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: 'Disconnect' }))
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
-    await waitFor(() => expect(calls(spy, '/api/ebay/account', 'DELETE')).toBe(1))
+    await user.type(await screen.findByLabelText(/^Title/), 'Wings of Fire')
+    await user.click(screen.getByRole('button', { name: 'Check community prices' }))
+    expect(await screen.findByText(/Not enough comparable listings in the community/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Use / })).toBeNull()
+    expect(calls(spy, '/api/marketplace/estimate-price', 'POST')).toBe(1)
+    expect(external(spy)).toBe(0)
+  })
+
+  it('offers the community median when there are enough comparables', async () => {
+    const estimate = { status: 'ok', currency: 'INR', condition: 'good', low: 180, median: 220, high: 260, n_comparables: 5, tier: 'isbn', confidence: 'medium', confidence_score: 0.6, sources: { community: 5 }, comparables: [], excluded_other_currency: 0, limitations: [], explanation: 'x' }
+    server((url, method) => (url.includes('/api/marketplace/estimate-price') && method === 'POST' ? json(200, { estimate }) : undefined))
+    show('/sell', '/sell', <SellBook />)
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText(/^Title/), 'Wings of Fire')
+    await user.click(screen.getByRole('button', { name: 'Check community prices' }))
+    await user.click(await screen.findByRole('button', { name: /^Use / }))
+    expect(screen.getByLabelText(/Asking price/)).toHaveValue('220')
+  })
+
+  it('searches used copies without asking for outside marketplaces', async () => {
+    const spy = server(() => undefined)
+    show('/marketplace/find', '/marketplace/find', <UsedSearch />)
+    expect(await screen.findByRole('heading', { name: /Find a fairly priced used copy/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Exact details/ }))
+    expect(screen.queryByLabelText(/external marketplaces/i)).toBeNull()
+    expect(external(spy)).toBe(0)
   })
 })

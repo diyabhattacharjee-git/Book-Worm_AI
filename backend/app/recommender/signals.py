@@ -1,6 +1,6 @@
 """Turn raw user activity into weighted (user, book) preference signals.
 
-Signal values (documented in docs/RECOMMENDER.md):
+Signal values (documented in README.md, "Recommendations"):
 * explicit rating r in 1..5  ->  1.5 * (r - 3) / 2         (range -1.5 .. +1.5)
 * implicit interaction       ->  INTERACTION_WEIGHTS[type]  (e.g. save=+1.0, dismiss=-0.7)
 * onboarding "enjoyed" book  ->  +1.2 (no timestamp decay)

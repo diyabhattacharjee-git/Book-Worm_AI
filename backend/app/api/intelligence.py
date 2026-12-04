@@ -32,7 +32,7 @@ router = APIRouter(prefix="/marketplace", tags=["marketplace intelligence"])
 def _form(body: UsedSearchIn) -> dict:
     return {"title": body.title, "author": body.author, "isbn": body.isbn, "edition": body.edition,
             "max_price": body.max_price, "currency": body.currency, "min_condition": body.min_condition,
-            "location": body.location, "delivery": body.delivery, "include_external": body.include_external}
+            "location": body.location, "delivery": body.delivery}
 
 
 @router.post("/search-used-books", dependencies=[Depends(rate_limit("used_search", 30, 60))])
@@ -85,7 +85,7 @@ def compare_listings(body: CompareListingsIn, db: Session = Depends(get_db)):
         it = community_to_normalized(r, sales, now)
         book = identify(db, isbn=r.isbn, title=r.title, author=r.author, allow_network=False)
         comps = search_all(SearchRequest(title=book.title or r.title, isbn=book.requested_isbn, isbns=book.isbns,
-                                         book_id=book.book_id, currency=r.currency, include_external=False))
+                                         book_id=book.book_id, currency=r.currency))
         kept, _ = validate_and_dedupe([c for res in comps for c in res.listings], book)
         me = next((k for k in kept if k.uid == it.uid), it)
         est = estimate_price(kept, r.currency, r.condition, exclude_uid=it.uid)

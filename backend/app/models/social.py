@@ -75,7 +75,7 @@ class ReviewReport(Base):
 
 
 # Interaction types and their default implicit-feedback weights. Negative values
-# push recommendations away from similar books. Documented in docs/RECOMMENDER.md.
+# push recommendations away from similar books. Documented in README.md, "Recommendations".
 INTERACTION_WEIGHTS: dict[str, float] = {
     "view": 0.3,
     "save": 1.0,

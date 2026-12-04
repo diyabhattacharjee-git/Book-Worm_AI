@@ -1,7 +1,6 @@
 import { Eye, MessageCircle, Package, Store } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { EbayUsedBooks, useEbayStatus } from '../components/ebay'
 import { ConditionBadge, StatusBadge } from '../components/marketplace'
 import { CharCounter, EmptyState, ErrorState, ListSkeleton, Notice, PageHeader, Tabs } from '../components/ui'
 import { useAuth } from '../contexts/AuthContext'
@@ -11,9 +10,10 @@ import { api } from '../services/api'
 import { invalidate, optimistic } from '../services/queryCache'
 import type { Inquiry, Listing } from '../types'
 import { money, relativeTime } from '../utils/format'
+import { coverSrc } from '../utils/covers'
 
 interface Dashboard { listings: Listing[]; counts: Record<string, number>; total_views: number; open_inquiries: number; inquiries: Inquiry[]; disclaimer: string }
-type Tab = 'active' | 'inactive' | 'sold' | 'removed' | 'messages' | 'ebay'
+type Tab = 'active' | 'inactive' | 'sold' | 'removed' | 'messages'
 type ListingStatus = Listing['status']
 
 export const DASHBOARD = '/api/marketplace/seller-dashboard'
@@ -23,9 +23,8 @@ export default function SellerDashboard() {
   const { user } = useAuth()
   const toast = useToast()
   const dash = useGet<Dashboard>(DASHBOARD, undefined, { userId: user?.id, ttl: TTL.short })
-  const ebay = useEbayStatus()
   const [params] = useSearchParams()
-  const [tab, setTab] = useState<Tab>(params.get('tab') === 'ebay' ? 'ebay' : 'active')
+  const [tab, setTab] = useState<Tab>(params.get('tab') === 'messages' ? 'messages' : 'active')
   const [pending, setPending] = useState<Set<number>>(new Set())
   const key = queryKey(DASHBOARD, undefined, user?.id)
 
@@ -56,7 +55,6 @@ export default function SellerDashboard() {
   if (dash.error || !dash.data) return <ErrorState error={dash.error} onRetry={dash.reload} />
   const d = dash.data
   const listings = d.listings.filter((l) => l.status === tab)
-  const showEbay = !!ebay.data?.market_check
 
   return (
     <div>
@@ -74,11 +72,9 @@ export default function SellerDashboard() {
           { value: 'active', label: 'Active', count: d.counts.active ?? 0 }, { value: 'inactive', label: 'Inactive', count: d.counts.inactive ?? 0 },
           { value: 'sold', label: 'Sold', count: d.counts.sold ?? 0 }, { value: 'removed', label: 'Removed', count: d.counts.removed ?? 0 },
           { value: 'messages', label: 'Messages', count: d.inquiries.length },
-          ...(showEbay ? [{ value: 'ebay' as Tab, label: 'eBay books' }] : []),
         ]} />
         <div className="mt-6">
-          {tab === 'ebay' ? <EbayUsedBooks listings={d.listings} />
-            : tab === 'messages' ? <Messages inquiries={d.inquiries} onReplied={() => invalidate(DASHBOARD)} /> : listings.length === 0 ? (
+          {tab === 'messages' ? <Messages inquiries={d.inquiries} onReplied={() => invalidate(DASHBOARD)} /> : listings.length === 0 ? (
               <EmptyState title={tab === 'active' ? 'No active listings' : `No ${tab} listings`} action={tab === 'active' ? <Link to="/sell" className="btn-forest">List a book</Link> : undefined}>
                 {tab === 'active' ? 'Have a book you’ve finished? List it in under a minute.' : 'Nothing here yet.'}
               </EmptyState>
@@ -86,7 +82,7 @@ export default function SellerDashboard() {
               <ul className="divide-y divide-line rounded-xl border border-line bg-paper">
                 {listings.map((l) => (
                   <li key={l.id} className="flex flex-wrap items-center gap-4 p-4">
-                    <div className="h-16 w-12 shrink-0 overflow-hidden rounded bg-parchment">{(l.images[0]?.url ?? l.cover_url) && <img src={l.images[0]?.url ?? l.cover_url!} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />}</div>
+                    <div className="h-16 w-12 shrink-0 overflow-hidden rounded bg-parchment">{(l.images[0]?.url ?? l.cover_url) && <img src={l.images[0]?.url ?? coverSrc(l.cover_url, 'sm')!} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />}</div>
                     <div className="min-w-0 flex-1 basis-48">
                       <Link to={`/marketplace/listings/${l.id}`} className="user-text font-semibold hover:text-forest">{l.title}</Link>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">

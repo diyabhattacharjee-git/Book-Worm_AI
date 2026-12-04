@@ -1,19 +1,20 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import { BookCover } from '../components/books'
 import { DealCard, PriceEstimateCard, WorkflowStatus } from '../components/marketplace'
 import type { Deal, PriceEstimate } from '../types'
+import { coverSrc } from '../utils/covers'
 
 const deal: Deal = {
   listing: {
-    uid: 'ebay:1', provider: 'ebay', provider_label: 'eBay', is_external: true, is_sample: false, title: 'Atomic Habits (Hardcover)',
+    uid: 'community:1', provider: 'community', provider_label: 'BookWorm community', is_external: false, is_sample: false, title: 'Atomic Habits (Hardcover)',
     author: null, isbn: '9780735211292', edition_text: null, condition: 'very_good', price: 12.5, currency: 'USD', shipping_cost: null,
     shipping_known: false, total_known_cost: 12.5, total_cost_complete: false, delivery: 'shipping', location: 'Austin', country: 'US',
-    seller_name: 'bookshop', seller_id: null, image_url: null, url: 'https://www.ebay.com/itm/1', status: 'active', listed_at: null,
+    seller_name: 'bookshop', seller_id: 7, image_url: null, url: '/marketplace/listings/1', status: 'active', listed_at: null,
     fetched_at: new Date().toISOString(), match: 'exact', match_confidence: 1, validation_issues: [],
   },
-  deal: { uid: 'ebay:1', score: 0.7, group: 'near_match', components: {}, reasons: ['Exact edition match (ISBN)'], cautions: ['No photos'], unmet: ['Shipping unknown: may exceed budget'], price_verdict: { verdict: 'unknown', text: 'n/a' } },
+  deal: { uid: 'community:1', score: 0.7, group: 'near_match', components: {}, reasons: ['Exact edition match (ISBN)'], cautions: ['No photos'], unmet: ['Shipping unknown: may exceed budget'], price_verdict: { verdict: 'unknown', text: 'n/a' } },
   quality: { score: 60, level: 'fair', flags: ['No photos'], breakdown: { completeness: 20 } },
 }
 
@@ -23,9 +24,31 @@ describe('BookCover', () => {
     expect(screen.getByRole('img', { name: /no cover available for dune/i })).toBeInTheDocument()
     expect(screen.getByText('Dune')).toBeInTheDocument()
   })
-  it('uses the real cover image when available', () => {
+  it('uses the real cover image when available, through the cover proxy', () => {
     render(<BookCover title="Dune" size="lg" url="https://covers.openlibrary.org/b/isbn/1-L.jpg" />)
-    expect(screen.getByAltText('Cover of Dune')).toHaveAttribute('src', 'https://covers.openlibrary.org/b/isbn/1-L.jpg')
+    const img = screen.getByAltText('Cover of Dune')
+    expect(img).toHaveAttribute('src', `/api/covers?url=${encodeURIComponent('https://covers.openlibrary.org/b/isbn/1-L.jpg')}`)
+    expect(img).toHaveAttribute('loading', 'eager')
+  })
+
+  it('asks for the medium cover on cards and loads it lazily', () => {
+    render(<BookCover title="Emma" url="https://covers.openlibrary.org/b/isbn/2-L.jpg" />)
+    const img = screen.getByAltText('Cover of Emma')
+    expect(img.getAttribute('src')).toContain(encodeURIComponent('2-M.jpg'))
+    expect(img).toHaveAttribute('loading', 'lazy')
+  })
+
+  it('uses other images (such as seller photos) as they are', () => {
+    expect(coverSrc('/api/media/listings/abc.jpg')).toBe('/api/media/listings/abc.jpg')
+    expect(coverSrc('https://res.cloudinary.com/x/image/upload/a.jpg')).toBe('https://res.cloudinary.com/x/image/upload/a.jpg')
+    expect(coverSrc('http://books.google.com/books/content?id=a&img=1')).toBe(`/api/covers?url=${encodeURIComponent('http://books.google.com/books/content?id=a&img=1')}`)
+    expect(coverSrc(null)).toBeNull()
+  })
+
+  it('falls back to the designed placeholder when the cover is missing', () => {
+    render(<BookCover title="Persuasion" url="https://covers.openlibrary.org/b/isbn/3-M.jpg" />)
+    fireEvent.error(screen.getByAltText('Cover of Persuasion'))
+    expect(screen.getByRole('img', { name: 'No cover available for Persuasion' })).toBeInTheDocument()
   })
 })
 
@@ -44,14 +67,20 @@ describe('WorkflowStatus', () => {
 })
 
 describe('DealCard', () => {
-  it('marks incomplete totals, cautions and opens external links safely', () => {
+  it('marks incomplete totals and cautions and links to the community listing', () => {
     render(<MemoryRouter><DealCard deal={deal} rank={1} /></MemoryRouter>)
     expect(screen.getByText('(incomplete)')).toBeInTheDocument()
     expect(screen.getByText('Shipping unknown: may exceed budget')).toBeInTheDocument()
-    const link = screen.getByRole('link', { name: /view on ebay/i })
-    expect(link).toHaveAttribute('href', 'https://www.ebay.com/itm/1')
-    expect(link.getAttribute('rel')).toContain('noopener')
+    expect(screen.getByRole('link', { name: 'View listing' })).toHaveAttribute('href', '/marketplace/listings/1')
     expect(screen.getByText(/price: not enough data/i)).toBeInTheDocument()
+  })
+
+  it('never renders a link to an outside site', () => {
+    for (const url of ['https://www.ebay.com/itm/1', '//evil.example/x', 'javascript:alert(1)']) {
+      const { unmount } = render(<MemoryRouter><DealCard deal={{ ...deal, listing: { ...deal.listing, url } }} rank={1} /></MemoryRouter>)
+      expect(screen.queryByRole('link')).toBeNull()
+      unmount()
+    }
   })
 })
 

@@ -19,7 +19,7 @@ assert set(CONDITIONS) <= set(CONDITION_RANK)
 
 class NormalizedListing(BaseModel):
     uid: str  # "<provider>:<id>" - stable across the pipeline
-    provider: str  # community | ebay
+    provider: str  # "community": BookWorm's own marketplace is the only source
     provider_label: str
     is_external: bool
     is_sample: bool = False

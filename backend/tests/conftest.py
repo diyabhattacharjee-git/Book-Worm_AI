@@ -1,4 +1,4 @@
-"""Test setup: an isolated temporary SQLite database, no network, no LLM, no eBay."""
+"""Test setup: an isolated temporary SQLite database, no network, no LLM."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ os.environ.update({
     "UPLOAD_DIR": str(_TMP / "uploads"),
     "APP_SECRET_KEY": "test-secret-key-that-is-long-enough-for-hs256-signing",
     "GROQ_API_KEY": "", "HF_TOKEN": "", "OLLAMA_BASE_URL": "", "OLLAMA_MODEL": "",
-    "EBAY_CLIENT_ID": "", "EBAY_CLIENT_SECRET": "",
     "ENABLE_OPEN_LIBRARY": "false", "ENABLE_GOOGLE_BOOKS": "false",
     "LOG_LEVEL": "WARNING",
 })

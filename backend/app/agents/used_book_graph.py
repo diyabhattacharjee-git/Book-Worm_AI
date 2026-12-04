@@ -128,12 +128,10 @@ def understand(state: UsedBookState) -> dict:
         data["currency"] = form["currency"]
     if form.get("delivery"):
         data["delivery"] = form["delivery"]
-    data["include_external"] = form.get("include_external", True)
     params = SearchParams(**{k: v for k, v in data.items() if k in SearchParams.model_fields})
     if params.title or params.isbn:
         params.needs_clarification, params.clarification = False, None
     out = params.model_dump()
-    out["include_external"] = data["include_external"]
     bits = [f"book: {params.title or params.isbn}"] if (params.title or params.isbn) else []
     if params.max_price:
         bits.append(f"budget {params.currency} {params.max_price:g}")
@@ -167,7 +165,6 @@ def search_marketplaces(state: UsedBookState) -> dict:
         isbn=b.get("requested_isbn") or p.get("isbn"), isbns=b.get("isbns") or [], book_id=b.get("book_id"),
         max_price=p.get("max_price"), currency=p.get("currency", "INR"), min_condition=p.get("min_condition"),
         location=p.get("location"), delivery=p.get("delivery", "any"),
-        include_external=bool(p.get("include_external", True)) and state.get("allow_network", True),
     )
     results = search_all(req)
     raw = [it.model_dump(mode="json") for r in results for it in r.listings]

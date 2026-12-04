@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.text import normalize_title, to_isbn13
+from app.core.text import normalize_title, to_isbn13, word_tokens
 from app.models.book import Author, Book, BookEdition, Genre, book_authors, book_genres
 from app.models.marketplace import MarketplaceListing
 from app.models.social import Review, UserBookInteraction
@@ -109,12 +109,12 @@ def summaries(db: Session, books: list[Book]) -> list[BookSummary]:
     return [to_summary(b, rs.get(b.id, (None, 0, 0)), us.get(b.id)) for b in books]
 
 
-_TOKEN = re.compile(r"[a-z0-9]+")
 _STOP = {"the", "a", "an", "of", "and", "or", "for", "to", "in", "on", "by", "with", "book", "books"}
 
 
 def _tokens(q: str) -> list[str]:
-    return [t for t in _TOKEN.findall(q.lower()) if t not in _STOP and len(t) > 1][:8]
+    """Search words in any script: Hindi, Bengali or Tamil queries work like English ones."""
+    return [t for t in word_tokens(q) if t not in _STOP and len(t) > 1][:8]
 
 
 def _apply_filters(stmt: Select, f: BookFilters) -> Select:

@@ -1,7 +1,7 @@
 """Small in-memory sliding-window rate limiter.
 
 Good enough for a single-process deployment. With several workers each process
-keeps its own counters (documented limitation in docs/SECURITY.md)."""
+keeps its own counters (documented limitation in README.md, "Security")."""
 
 from __future__ import annotations
 

@@ -1,8 +1,9 @@
-import { AlertTriangle, CheckCircle2, Circle, ExternalLink, Heart, Image as ImageIcon, Loader2, MapPin, ShieldAlert, Truck, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Circle, Heart, Image as ImageIcon, Loader2, MapPin, ShieldAlert, Truck, XCircle } from 'lucide-react'
 import { Link } from 'react-router'
 import type { Deal, Listing, PriceEstimate, PriceVerdict, TraceStep } from '../types'
 import { CONDITION_LABELS, money, relativeTime } from '../utils/format'
 import { Badge } from './ui'
+import { coverSrc } from '../utils/covers'
 
 export function ConditionBadge({ condition }: { condition: string }) {
   const tone = condition === 'like_new' || condition === 'new' ? 'forest' : condition === 'very_good' || condition === 'good' ? 'sky' : condition === 'unknown' ? 'neutral' : 'gold'
@@ -15,7 +16,7 @@ export function StatusBadge({ status }: { status: string }) {
 }
 
 export function ListingImage({ listing, className = '' }: { listing: Listing; className?: string }) {
-  const src = listing.images[0]?.url ?? listing.cover_url
+  const src = listing.images[0]?.url ?? coverSrc(listing.cover_url)
   return (
     <div className={`relative aspect-[4/5] overflow-hidden rounded-xl bg-parchment ${className}`}>
       {src ? <img src={src} alt={listing.images[0] ? `Seller photo of ${listing.title}` : `Catalogue cover of ${listing.title}`} loading="lazy" decoding="async" className="h-full w-full object-cover" />
@@ -142,20 +143,21 @@ export function PriceEstimateCard({ estimate, title = 'Fair price estimate' }: {
 
 export function DealCard({ deal, rank }: { deal: Deal; rank: number }) {
   const l = deal.listing
-  const internal = l.url?.startsWith('/')
+  // Every deal is a BookWorm community listing; anything that isn't an in-app link is never rendered.
+  const internal = !!l.url && l.url.startsWith('/') && !l.url.startsWith('//')
   const groupLabel = { match: 'Meets your constraints', near_match: 'Near match', other: 'Doesn’t meet constraints' }[deal.deal.group]
   return (
     <article className={`card flex flex-col gap-4 p-4 sm:flex-row ${deal.deal.group === 'match' && rank === 1 ? 'ring-2 ring-gold/60' : ''}`}>
       <div className="w-full shrink-0 sm:w-28">
         <div className="aspect-[4/5] overflow-hidden rounded-lg bg-parchment">
-          {l.image_url ? <img src={l.image_url} alt={`Image for ${l.title}`} loading="lazy" decoding="async" className="h-full w-full object-cover" />
+          {l.image_url ? <img src={coverSrc(l.image_url) ?? l.image_url} alt={`Image for ${l.title}`} loading="lazy" decoding="async" className="h-full w-full object-cover" />
             : <div className="flex h-full items-center justify-center text-muted"><ImageIcon className="h-6 w-6" aria-hidden /></div>}
         </div>
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs font-semibold text-muted">#{rank}</span>
-          <Badge tone={l.is_external ? 'sky' : 'forest'}>{l.provider_label}</Badge>
+          <Badge tone="forest">{l.provider_label}</Badge>
           <ConditionBadge condition={l.condition} />
           <VerdictBadge verdict={deal.deal.price_verdict} />
           <Badge tone={deal.deal.group === 'match' ? 'forest' : deal.deal.group === 'near_match' ? 'gold' : 'neutral'}>{groupLabel}</Badge>
@@ -195,9 +197,7 @@ export function DealCard({ deal, rank }: { deal: Deal; rank: number }) {
         </div>
       </div>
       <div className="flex shrink-0 items-start sm:flex-col sm:items-end">
-        {l.url && (internal
-          ? <Link to={l.url} className="btn-primary btn-sm">View listing</Link>
-          : <a href={l.url} target="_blank" rel="noopener noreferrer nofollow" className="btn-primary btn-sm">View on {l.provider_label} <ExternalLink className="h-3 w-3" aria-hidden /></a>)}
+        {internal && <Link to={l.url!} className="btn-primary btn-sm">View listing</Link>}
       </div>
     </article>
   )

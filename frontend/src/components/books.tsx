@@ -2,6 +2,7 @@ import { BookOpen, Tag } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { BookSummary } from '../types'
+import { coverSrc } from '../utils/covers'
 import { authorsText, money } from '../utils/format'
 import { Stars } from './ui'
 
@@ -16,14 +17,15 @@ function hash(s: string): number {
 /** Real cover from the metadata provider; a designed typographic placeholder if missing or broken. */
 export function BookCover({ title, authors = [], url, className = '', size = 'md' }: { title: string; authors?: string[]; url: string | null; className?: string; size?: 'sm' | 'md' | 'lg' }) {
   const [failed, setFailed] = useState(false)
-  const src = url && size !== 'lg' ? url.replace(/^(https:\/\/covers\.openlibrary\.org\/.+)-L\.jpg$/, '$1-M.jpg') : url
+  const src = coverSrc(url, size)
   const showImg = src && !failed
   const bg = PALETTE[hash(title) % PALETTE.length]
   const text = size === 'sm' ? 'text-[10px]' : size === 'lg' ? 'text-xl' : 'text-sm'
   return (
     <div className={`relative aspect-[2/3] overflow-hidden rounded-xl bg-parchment shadow-[var(--shadow-card)] ${className}`}>
       {showImg ? (
-        <img src={src} alt={`Cover of ${title}`} loading="lazy" decoding="async" onError={() => setFailed(true)}
+        <img src={src} alt={`Cover of ${title}`} loading={size === 'lg' ? 'eager' : 'lazy'} fetchPriority={size === 'lg' ? 'high' : 'auto'}
+          decoding="async" onError={() => setFailed(true)}
           onLoad={(e) => { if ((e.target as HTMLImageElement).naturalWidth <= 1) setFailed(true) }}
           className="h-full w-full object-cover" />
       ) : (

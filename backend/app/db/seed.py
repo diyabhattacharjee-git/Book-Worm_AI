@@ -35,9 +35,9 @@ YEAR_OVERRIDES = {
     "9781416562603": 2008,  # The White Tiger
 }
 
+# The community marketplace is the only listing source; no external marketplaces are integrated.
 PROVIDERS = [
     ("community", "BookWorm community", False),
-    ("ebay", "eBay", True),
 ]
 
 def seed_providers(db: Session) -> None:

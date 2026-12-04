@@ -1,6 +1,6 @@
 """Book identification agent (deterministic).
 
-Confidence (documented in docs/MARKETPLACE_INTELLIGENCE.md):
+Confidence (documented in README.md, "Community marketplace and fair price"):
 * ISBN found in catalogue                       -> 1.00
 * ISBN resolved via Open Library/Google Books   -> 0.95 (imported into catalogue)
 * Title (+author) fuzzy match in catalogue      -> match score s (0..1), accepted if s >= 0.80

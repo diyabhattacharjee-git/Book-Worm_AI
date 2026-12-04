@@ -1,38 +1,28 @@
-"""Listing provider adapters and the concurrent search coordinator.
+"""The listing search coordinator.
 
-Each provider runs in its own thread with its own DB session and a timeout; a
-failure or timeout in one provider never discards results from another."""
+BookWorm's own community marketplace is the only source of second-hand listings: no external shop or
+marketplace is queried, so every price and comparison comes from listings people posted here."""
 
 from __future__ import annotations
 
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
-from app.core.text import normalize_title
 from app.db.base import as_utc
 from app.db.session import SessionLocal
-from app.integrations import ebay
 from app.integrations.http import ProviderError
 from app.marketplace.types import NormalizedListing
-from app.models.marketplace import (
-    CachedExternalListing,
-    MarketplaceListing,
-    MarketplaceProvider,
-)
+from app.models.marketplace import MarketplaceListing, MarketplaceProvider
 from app.services.listings import search_community, seller_sales
 from app.services.uploads import public_url
 
 logger = logging.getLogger("bookworm.marketplace.providers")
 
-PROVIDER_TIMEOUT_SECONDS = 12.0
 STATUS_WRITE_INTERVAL_SECONDS = 300.0
 _last_success_write: dict[str, float] = {}
 
@@ -49,7 +39,6 @@ class SearchRequest:
     min_condition: str | None = None
     location: str | None = None
     delivery: str = "any"
-    include_external: bool = True
 
     @property
     def text(self) -> str:
@@ -102,50 +91,9 @@ def search_community_provider(db: Session, req: SearchRequest) -> list[Normalize
     return [community_to_normalized(lst, sales, now) for lst in found.values()]
 
 
-def _cache_external(db: Session, items: list[NormalizedListing]) -> None:
-    for it in items:
-        row = db.scalar(select(CachedExternalListing).where(CachedExternalListing.provider == it.provider,
-                                                            CachedExternalListing.external_id == it.external_id))
-        payload = it.model_dump(mode="json")
-        if row:
-            row.payload, row.fetched_at, row.price_amount, row.currency = payload, it.fetched_at, it.price, it.currency
-        else:
-            db.add(CachedExternalListing(provider=it.provider, external_id=it.external_id, isbn=it.isbn,
-                                         normalized_title=normalize_title(it.title)[:300], price_amount=it.price,
-                                         currency=it.currency, payload=payload, url=it.url, fetched_at=it.fetched_at))
-    db.commit()
-
-
-def search_ebay_provider(db: Session, req: SearchRequest) -> list[NormalizedListing]:
-    items = ebay.search(req.text or req.isbn or "", isbn=req.isbn, limit=30,
-                        max_price=req.max_price if req.currency == "USD" else None, currency=req.currency, db=db)
-    try:
-        _cache_external(db, items)
-    except Exception:  # caching is best-effort
-        db.rollback()
-        logger.warning("could not cache eBay results", exc_info=True)
-    return items
-
-
 PROVIDERS = {
     "community": ("BookWorm community", search_community_provider),
-    "ebay": ("eBay", search_ebay_provider),
 }
-
-
-def provider_enabled(key: str) -> tuple[bool, str | None]:
-    if key == "community":
-        return True, None
-    if key == "ebay":
-        if not get_settings().ebay_configured:
-            return False, "Not connected"
-        return True, None
-    return False, "unknown provider"
-
-
-def _run_provider(key: str, req: SearchRequest) -> list[NormalizedListing]:
-    with SessionLocal() as db:
-        return PROVIDERS[key][1](db, req)
 
 
 def _record_status(key: str, ok: bool, error: str | None) -> None:
@@ -171,62 +119,34 @@ def _record_status(key: str, ok: bool, error: str | None) -> None:
 
 
 def search_all(req: SearchRequest) -> list[ProviderResult]:
-    keys = [k for k in PROVIDERS if req.include_external or k == "community"]
+    """Search every provider (today only the community marketplace); a failure becomes an error result."""
     results: list[ProviderResult] = []
-    runnable = []
-    for key in PROVIDERS:
-        label = PROVIDERS[key][0]
-        if key not in keys:
-            results.append(ProviderResult(key, label, ok=False, skipped="External sources were not requested"))
-            continue
-        enabled, why = provider_enabled(key)
-        if not enabled:
-            results.append(ProviderResult(key, label, ok=False, skipped=why))
-            continue
-        runnable.append(key)
-    pool = ThreadPoolExecutor(max_workers=max(1, len(runnable)), thread_name_prefix="provider")
-    deadline = time.perf_counter() + PROVIDER_TIMEOUT_SECONDS
-    try:
-        futures = {k: (pool.submit(_run_provider, k, req), time.perf_counter()) for k in runnable}
-        for key, (fut, started) in futures.items():
-            label = PROVIDERS[key][0]
-            try:
-                items = fut.result(timeout=max(0.1, deadline - time.perf_counter()))
-                res = ProviderResult(key, label, ok=True, listings=items, fetched_at=datetime.now(timezone.utc))
-                _record_status(key, True, None)
-            except FutureTimeout:
-                res = ProviderResult(key, label, ok=False, error="timed out")
-                _record_status(key, False, "timed out")
-            except ProviderError as exc:
-                res = ProviderResult(key, label, ok=False, error=exc.message)
-                _record_status(key, False, exc.message)
-            except Exception as exc:
-                logger.exception("provider crashed", extra={"data": {"provider": key}})
-                res = ProviderResult(key, label, ok=False, error="unexpected error")
-                _record_status(key, False, type(exc).__name__)
-            res.duration_ms = int((time.perf_counter() - started) * 1000)
-            results.append(res)
-    finally:
-        # Never block the request on a hung provider.
-        pool.shutdown(wait=False, cancel_futures=True)
-    order = list(PROVIDERS)
-    return sorted(results, key=lambda r: order.index(r.provider))
+    for key, (label, search) in PROVIDERS.items():
+        started = time.perf_counter()
+        try:
+            with SessionLocal() as db:
+                items = search(db, req)
+            res = ProviderResult(key, label, ok=True, listings=items, fetched_at=datetime.now(timezone.utc))
+            _record_status(key, True, None)
+        except ProviderError as exc:
+            res = ProviderResult(key, label, ok=False, error=exc.message)
+            _record_status(key, False, exc.message)
+        except Exception as exc:
+            logger.exception("provider crashed", extra={"data": {"provider": key}})
+            res = ProviderResult(key, label, ok=False, error="unexpected error")
+            _record_status(key, False, type(exc).__name__)
+        res.duration_ms = int((time.perf_counter() - started) * 1000)
+        results.append(res)
+    return results
 
 
 def providers_status(db: Session) -> list[dict]:
-    rows = {r.key: r for r in db.scalars(select(MarketplaceProvider))}
+    rows = {r.key: r for r in db.scalars(select(MarketplaceProvider).where(MarketplaceProvider.key.in_(list(PROVIDERS))))}
     out = []
-    s = get_settings()
     for key, (label, _) in PROVIDERS.items():
-        enabled, why = provider_enabled(key)
         row = rows.get(key)
-        info = {"key": key, "name": label, "is_external": key != "community", "available": enabled,
-                "reason": why, "last_success_at": row.last_success_at if row else None,
-                "last_error": row.last_error if row else None, "last_error_at": row.last_error_at if row else None}
-        if key == "ebay":
-            info["environment"] = s.ebay_environment
-            info["marketplace_id"] = s.ebay_marketplace_id
-            info["note"] = ("Sandbox returns test data only." if s.ebay_environment == "sandbox" else
-                            "Listings come from the configured eBay marketplace; shipping to India is not assumed.")
-        out.append(info)
+        out.append({"key": key, "name": label, "is_external": False, "available": True, "reason": None,
+                    "last_success_at": row.last_success_at if row else None,
+                    "last_error": row.last_error if row else None,
+                    "last_error_at": row.last_error_at if row else None})
     return out

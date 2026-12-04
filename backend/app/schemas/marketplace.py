@@ -223,7 +223,6 @@ class UsedSearchIn(BaseModel):
     min_condition: Condition | None = None
     location: str | None = Field(default=None, max_length=80)
     delivery: Literal["pickup", "shipping", "any"] = "any"
-    include_external: bool = True
 
     @model_validator(mode="after")
     def _need_something(self):

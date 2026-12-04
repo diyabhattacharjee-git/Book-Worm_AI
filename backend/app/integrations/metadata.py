@@ -46,8 +46,12 @@ class BookMetadata:
         return asdict(self)
 
 
+# MARC / ISO 639-2 codes used by Open Library -> the ISO 639-1 codes Google Books and the app use.
 _LANG_3_TO_2 = {"eng": "en", "hin": "hi", "spa": "es", "fre": "fr", "fra": "fr", "ger": "de", "deu": "de",
-                "jpn": "ja", "ben": "bn", "tam": "ta", "tel": "te", "mar": "mr", "ita": "it", "por": "pt"}
+                "jpn": "ja", "ben": "bn", "tam": "ta", "tel": "te", "mar": "mr", "ita": "it", "por": "pt",
+                "urd": "ur", "pan": "pa", "guj": "gu", "kan": "kn", "mal": "ml", "ori": "or", "ory": "or",
+                "asm": "as", "san": "sa", "nep": "ne", "snd": "sd", "kas": "ks", "kok": "kok", "mai": "mai",
+                "rus": "ru", "chi": "zh", "zho": "zh", "ara": "ar", "dut": "nl", "nld": "nl", "kor": "ko"}
 
 
 def _year(text: str | None) -> int | None:

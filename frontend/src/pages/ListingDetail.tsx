@@ -12,6 +12,7 @@ import { api } from '../services/api'
 import { invalidate, optimistic } from '../services/queryCache'
 import type { Inquiry, Listing, PriceEstimate, PriceVerdict } from '../types'
 import { CONDITION_HELP, date, money, relativeTime } from '../utils/format'
+import { coverSrc } from '../utils/covers'
 
 const MESSAGE_MIN = 5
 const MESSAGE_MAX = 1500
@@ -37,13 +38,13 @@ export default function ListingDetail() {
   if (detail.loading) return <div className="grid gap-8 md:grid-cols-2"><Skeleton className="aspect-[4/5]" /><div className="space-y-3"><Skeleton className="h-10 w-3/4" /><Skeleton className="h-24" /></div></div>
   if (detail.error || !detail.data) return <ErrorState error={detail.error} onRetry={detail.reload} />
   const { listing: l, my_inquiries, disclaimer } = detail.data
-  const photos = l.images.length ? l.images.map((i) => i.url) : l.cover_url ? [l.cover_url] : []
+  const photos = l.images.length ? l.images.map((i) => i.url) : l.cover_url ? [coverSrc(l.cover_url, 'lg')!] : []
 
   async function act(actionPath: string, msg: string) {
     try {
       await api.post(`/api/marketplace/listings/${l.id}/${actionPath}`)
       toast.success(msg)
-      invalidate('/api/marketplace/listings', '/api/marketplace/seller-dashboard', '/api/ebay/status')
+      invalidate('/api/marketplace/listings', '/api/marketplace/seller-dashboard')
     } catch (e) {
       toast.error((e as Error).message)
     }

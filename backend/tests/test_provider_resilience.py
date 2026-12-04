@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from app.core.config import get_settings
-from app.integrations import ebay, http, metadata
+from app.integrations import http, metadata
 from app.integrations.http import ProviderError, get_json
 
 
@@ -147,62 +147,9 @@ def test_query_cache_ignores_case_and_spacing(db, monkeypatch):
     assert len(api.calls) == 1
 
 
-class FakeEbay:
-    def __init__(self, monkeypatch, status=200, body=None):
-        self.calls = []
-        self.status = status
-        self.body = body if body is not None else {"itemSummaries": []}
-
-        def get(url, params=None, headers=None, timeout=None):
-            self.calls.append(params)
-            return httpx.Response(self.status, json=self.body, request=httpx.Request("GET", url))
-
-        monkeypatch.setattr(ebay.httpx, "get", get)
-        monkeypatch.setattr(ebay, "_get_token", lambda: "t")
-
-
-@pytest.fixture
-def ebay_on(monkeypatch):
-    s = get_settings()
-    monkeypatch.setattr(s, "ebay_client_id", "id")
-    monkeypatch.setattr(s, "ebay_client_secret", "secret")
-
-
-def test_ebay_searches_are_cached_and_isbn_is_exact(db, monkeypatch, ebay_on):
-    item = {"itemId": "1", "title": "Dune", "itemWebUrl": "https://www.ebay.com/itm/1", "price": {"value": "9.00", "currency": "USD"}}
-    api = FakeEbay(monkeypatch, body={"itemSummaries": [item]})
-    first = ebay.search("Dune Frank Herbert", isbn="9780441013593", db=db)
-    assert first[0].isbn == "9780441013593", "a gtin match identifies the edition"
-    assert api.calls[0]["gtin"] == "9780441013593" and "q" not in api.calls[0]
-    ebay.search("Dune Frank Herbert", isbn="9780441013593", db=db)
-    assert len(api.calls) == 1
-
-
-def test_ebay_rate_limit_pauses_calls(db, monkeypatch, ebay_on):
-    api = FakeEbay(monkeypatch, status=429)
-    with pytest.raises(ProviderError):
-        ebay.search("Dune", db=db)
-    with pytest.raises(ProviderError):
-        ebay.search("Another title", db=db)
-    assert len(api.calls) == 1
-
-
 def test_external_search_reports_a_provider_outage_without_failing(client, monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, "enable_open_library", True)
     FakeApi(monkeypatch, lambda r, n: httpx.Response(500))
     body = client.get("/api/books/external-search", params={"q": "something rare"}).json()
     assert body["results"] == [] and "Open Library" in body["errors"][0]
-
-
-def test_dashboard_gets_only_second_hand_ebay_books(user_client, client, monkeypatch, ebay_on):
-    def item(i, condition):
-        return {"itemId": str(i), "title": f"Book {i}", "itemWebUrl": f"https://www.ebay.com/itm/{i}", "price": {"value": "9.00", "currency": "USD"}, "conditionId": condition}
-
-    api = FakeEbay(monkeypatch, body={"itemSummaries": [item(1, "5000"), item(2, "1000")]})
-    assert client.get("/api/ebay/used-books", params={"q": "Dune"}).status_code == 401
-    c, _ = user_client
-    body = c.get("/api/ebay/used-books", params={"q": "Dune"}).json()
-    assert [i["title"] for i in body["items"]] == ["Book 1"], "a new copy is never shown"
-    assert "conditions:{USED}" in api.calls[0]["filter"] and api.calls[0]["q"] == "Dune"
-    assert c.get("/api/ebay/used-books").json()["items"], "a seller with no search still sees books"

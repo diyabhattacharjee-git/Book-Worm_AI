@@ -2,7 +2,7 @@ import { ImagePlus, Link2, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { BookSearch } from '../components/BookSearch'
-import { EbayMarketCheck } from '../components/ebay'
+import { CommunityPriceCheck } from '../components/PriceCheck'
 import { CharCounter, ErrorState, Field, ListSkeleton, Notice, PageHeader } from '../components/ui'
 import { useAuth } from '../contexts/AuthContext'
 import { useConfirm } from '../contexts/ConfirmContext'
@@ -249,7 +249,7 @@ export default function SellBook() {
               <option value="pickup">Pickup only</option><option value="shipping">Shipping only</option><option value="both">Pickup or shipping</option>
             </select>
           </Field>
-          <EbayMarketCheck title={form.title} author={form.author} isbn={form.isbn} condition={form.condition} currency={form.currency} onUsePrice={(p) => set('price_amount', String(p))} />
+          <CommunityPriceCheck title={form.title} author={form.author} isbn={form.isbn} condition={form.condition} currency={form.currency} excludeListingId={editing ? Number(id) : undefined} onUsePrice={(p) => set('price_amount', String(p))} />
           {form.delivery !== 'pickup' && (
             <Field label="Shipping cost" htmlFor="ship" error={errors.shipping_cost} errorId="shipping_cost-err" hint="Leave empty if unknown (buyers will see the total as incomplete). Use 0 for free shipping.">
               <input id="ship" inputMode="decimal" className="input" value={form.shipping_cost} onChange={(e) => set('shipping_cost', e.target.value)} {...inv('shipping_cost')} />

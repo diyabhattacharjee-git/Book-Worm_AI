@@ -18,12 +18,11 @@ interface Form {
   min_condition: string
   location: string
   delivery: 'any' | 'pickup' | 'shipping'
-  include_external: boolean
 }
 
 const REPEAT_WINDOW_MS = 60_000
 
-const EMPTY: Form = { query: '', title: '', author: '', isbn: '', max_price: '', currency: 'INR', min_condition: '', location: '', delivery: 'any', include_external: true }
+const EMPTY: Form = { query: '', title: '', author: '', isbn: '', max_price: '', currency: 'INR', min_condition: '', location: '', delivery: 'any' }
 
 export default function UsedSearch() {
   const [params] = useSearchParams()
@@ -43,7 +42,7 @@ export default function UsedSearch() {
     const body = {
       query: f.query.trim() || null, title: f.title.trim() || null, author: f.author.trim() || null, isbn: f.isbn.trim() || null,
       max_price: f.max_price ? Number(f.max_price) : null, currency: f.currency, min_condition: f.min_condition || null,
-      location: f.location.trim() || null, delivery: f.delivery, include_external: f.include_external,
+      location: f.location.trim() || null, delivery: f.delivery,
     }
     const serialized = JSON.stringify(body)
     if (result && lastRunRef.current?.body === serialized && Date.now() - lastRunRef.current.at < REPEAT_WINDOW_MS) return
@@ -81,7 +80,7 @@ export default function UsedSearch() {
   return (
     <div>
       <PageHeader eyebrow="Used-book deal finder" title="Find a fairly priced used copy">
-        Describe what you want. A multi-step workflow identifies the book, searches community listings (and eBay when configured), validates and de-duplicates results, estimates a fair price range from comparable listings, and ranks the deals.
+        Describe what you want. A multi-step workflow identifies the book, searches BookWorm community listings, validates and de-duplicates results, estimates a fair price range from comparable listings, and ranks the deals.
       </PageHeader>
 
       <form onSubmit={(e: FormEvent) => { e.preventDefault(); void run() }} className="card p-5">
@@ -119,7 +118,6 @@ export default function UsedSearch() {
                 <option value="any">Any</option><option value="pickup">Pickup</option><option value="shipping">Shipping</option>
               </select>
             </div>
-            <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" checked={form.include_external} onChange={(e) => set('include_external', e.target.checked)} />Include external marketplaces</label>
           </div>
         )}
         <p className="mt-3 text-xs text-muted">Typed details override what’s understood from the sentence.</p>

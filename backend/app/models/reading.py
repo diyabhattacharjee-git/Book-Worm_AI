@@ -32,6 +32,7 @@ class BookshelfEntry(TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("user_id", "book_id"),
         CheckConstraint("pages_read >= 0", name="pages_nonneg"),
+        Index("ix_bookshelf_entries_user_updated", "user_id", "updated_at"),  # a reader's shelf, latest first
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

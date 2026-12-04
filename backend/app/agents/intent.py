@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agents import llm
-from app.core.text import find_isbn, normalize_title
+from app.core.text import find_isbn, normalize_text, normalize_title, word_tokens
 from app.models.book import Book
 
 Intent = Literal["used_book_search", "price_estimate", "compare_listings", "recommendation"]
@@ -95,7 +95,7 @@ def _condition(text: str) -> str | None:
 def _catalogue_title(db: Session, text: str) -> tuple[str | None, str | None]:
     """Longest catalogue title that appears inside the request (deterministic)."""
     nt = f" {normalize_title(text)} "
-    full = f" {re.sub(r'[^a-z0-9]+', ' ', text.lower())} "
+    full = f" {normalize_text(text)} "
     best: tuple[str | None, str | None] = (None, None)
     best_len = 0
     for title, norm in db.execute(select(Book.title, Book.normalized_title)):
@@ -182,8 +182,8 @@ def _validated_llm_fill(text: str, p: SearchParams) -> SearchParams:
     changed = False
     title = data.get("title")
     if not p.title and isinstance(title, str) and title.strip():
-        words = [w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 2]
-        if words and all(w in low for w in words):  # every title word must come from the user
+        words = [w for w in word_tokens(title) if len(w) > 2]
+        if words and all(w in normalize_text(low) for w in words):  # every title word must come from the user
             p.title, changed = title.strip()[:200], True
     author = data.get("author")
     if not p.author and isinstance(author, str) and author.strip() and author.lower().split()[-1] in low:

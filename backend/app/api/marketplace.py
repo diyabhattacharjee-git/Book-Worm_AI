@@ -13,7 +13,6 @@ from app.core.errors import forbidden, not_found
 from app.core.ratelimit import rate_limit
 from app.core.text import normalize_title, strip_control
 from app.db.session import get_db
-from app.integrations import ebay_seller
 from app.models.book import Book
 from app.models.marketplace import (
     ListingFavorite,
@@ -179,7 +178,6 @@ def update_listing(listing_id: int, body: ListingUpdate, user: User = Depends(ge
 @router.delete("/listings/{listing_id}", status_code=204)
 def delete_listing(listing_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     listing = _owned(db, listing_id, user)
-    ebay_seller.end_if_live(db, listing)
     paths = [i.path for i in listing.images]
     db.delete(listing)
     db.commit()
@@ -195,7 +193,6 @@ def mark_sold(listing_id: int, user: User = Depends(get_current_user), db: Sessi
     listing.status = "sold"
     listing.sold_at = datetime.now(timezone.utc)
     db.commit()
-    ebay_seller.end_if_live(db, listing)
     return listing_out(db, listing, user)
 
 
@@ -206,7 +203,6 @@ def deactivate(listing_id: int, user: User = Depends(get_current_user), db: Sess
         raise HTTPException(status_code=409, detail="Only active listings can be deactivated")
     listing.status = "inactive"
     db.commit()
-    ebay_seller.end_if_live(db, listing)
     return listing_out(db, listing, user)
 
 

@@ -21,6 +21,7 @@ from app.models.user import User, UserProfile
 from app.recommender.content import book_document, get_content_model
 from app.recommender.hybrid import (
     BookLite,
+    work_key,
     HybridRecommender,
     Preferences,
     RecConfig,
@@ -43,7 +44,7 @@ def load_book_lites(db: Session) -> dict[int, BookLite]:
             id=b.id, title=b.title, authors=b.author_names,
             genres={g.name.lower() for g in b.genres}, language=b.language, pages=b.page_count,
             external_rating=(b.external_rating_avg, b.external_rating_count),
-            text=book_document(b).lower(),
+            text=book_document(b).lower(), work=work_key(b.title, b.author_names),
         )
     return out
 
@@ -63,12 +64,14 @@ _lock = threading.Lock()
 
 
 def _data_signature(db: Session) -> tuple:
-    return (
-        db.scalar(select(func.count(Review.id))), db.scalar(select(func.max(Review.updated_at))),
-        db.scalar(select(func.count(UserBookInteraction.id))), db.scalar(select(func.max(UserBookInteraction.id))),
-        db.scalar(select(func.max(UserProfile.updated_at))),
-        db.scalar(select(func.count(Book.id))), db.scalar(select(func.max(Book.updated_at))),
+    """Everything the fitted model depends on, in one round trip (it runs on every recommendation request)."""
+    parts = (
+        select(func.count(Review.id)), select(func.max(Review.updated_at)),
+        select(func.count(UserBookInteraction.id)), select(func.max(UserBookInteraction.id)),
+        select(func.max(UserProfile.updated_at)),
+        select(func.count(Book.id)), select(func.max(Book.updated_at)),
     )
+    return tuple(db.execute(select(*(q.scalar_subquery() for q in parts))).one())
 
 
 def get_recommender(db: Session, force: bool = False) -> HybridRecommender:

@@ -19,7 +19,7 @@ from app.api import (
     assistant,
     auth,
     books,
-    ebay,
+    covers,
     intelligence,
     marketplace,
     reading,
@@ -32,7 +32,7 @@ from app.core.logging import configure_logging, log_event
 from app.db.session import get_db
 from app.marketplace.providers import providers_status
 from app.models.media import StoredImage
-from app.recommender.content import get_content_model
+from app.recommender.content import loaded_state
 from app.security.middleware import CSRFHeaderMiddleware, SecurityHeadersMiddleware
 
 logger = logging.getLogger("bookworm")
@@ -74,7 +74,7 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type", "X-Requested-With"],
     )
     for r in (auth.router, books.router, reading.router, recommendations.router, marketplace.router,
-              intelligence.router, assistant.router, admin.router, ebay.router, todos.router):
+              intelligence.router, assistant.router, admin.router, todos.router, covers.router):
         app.include_router(r, prefix="/api")
 
     upload_dir = Path(settings.upload_dir)
@@ -96,16 +96,13 @@ def create_app() -> FastAPI:
             db_ok = True
         except Exception:
             db_ok = False
-        model = None
-        try:
-            model = get_content_model(db).backend
-        except Exception:
-            model = "unavailable"
+        # Cheap on purpose: reports what is loaded in this instance; it never loads or trains a model.
+        model = loaded_state()
         return {
             "status": "ok" if db_ok else "degraded",
             "database": "ok" if db_ok else "unreachable",
             "environment": settings.app_env,
-            "content_model": model,
+            "content_model": model["backend"] or "not loaded yet",
             "llm": llm.status()["mode"],
             "marketplace_providers": {p["key"]: p["available"] for p in providers_status(db)},
             "warnings": integration_warnings(settings),

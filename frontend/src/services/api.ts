@@ -91,6 +91,88 @@ export const api = {
   },
 }
 
+/** One Server-Sent Event block ("event: x\ndata: {...}"), or null for a comment/keep-alive. */
+export function parseSseBlock(block: string): { event: string; data: unknown } | null {
+  let event = 'message'
+  const data: string[] = []
+  for (const line of block.split('\n')) {
+    if (!line || line.startsWith(':')) continue
+    const colon = line.indexOf(':')
+    const field = colon < 0 ? line : line.slice(0, colon)
+    const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '')
+    if (field === 'event') event = value
+    else if (field === 'data') data.push(value)
+  }
+  if (!data.length) return null
+  const raw = data.join('\n')
+  try {
+    return { event, data: JSON.parse(raw) }
+  } catch {
+    return { event, data: raw }
+  }
+}
+
+/**
+ * POST and read a Server-Sent Events stream, calling onEvent for each event as it arrives.
+ * HTTP errors before the stream starts throw ApiError; an abort rethrows the AbortError for the caller to ignore.
+ * If onEvent throws, the stream is cancelled and the error propagates.
+ */
+export async function streamSse(path: string, body: unknown, onEvent: (event: string, data: unknown) => void, signal?: AbortSignal) {
+  let res: Response
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify(body),
+      credentials: 'include',
+      signal,
+    })
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e
+    throw new ApiError(0, UNREACHABLE)
+  }
+  if (!res.ok || !res.body) throw await parseError(res)
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const drain = (final: boolean) => {
+    // A chunk can end between the \r and \n of a CRLF: hold that \r back until the next chunk shows what follows.
+    const heldCr = !final && buffer.endsWith('\r')
+    buffer = (heldCr ? buffer.slice(0, -1) : buffer).replace(/\r\n?/g, '\n')
+    let idx
+    while ((idx = buffer.indexOf('\n\n')) >= 0) {
+      const parsed = parseSseBlock(buffer.slice(0, idx))
+      buffer = buffer.slice(idx + 2)
+      if (parsed) onEvent(parsed.event, parsed.data)
+    }
+    if (heldCr) buffer += '\r'
+    if (final && buffer.trim()) {
+      const parsed = parseSseBlock(buffer)
+      buffer = ''
+      if (parsed) onEvent(parsed.event, parsed.data)
+    }
+  }
+  try {
+    for (;;) {
+      let chunk: ReadableStreamReadResult<Uint8Array>
+      try {
+        chunk = await reader.read()
+      } catch (e) {
+        if ((e as Error).name === 'AbortError' || signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+        throw new ApiError(0, UNREACHABLE)  // the connection dropped mid-stream
+      }
+      if (chunk.done) break
+      buffer += decoder.decode(chunk.value, { stream: true })
+      drain(false)
+    }
+    buffer += decoder.decode()
+    drain(true)
+  } catch (e) {
+    void reader.cancel().catch(() => undefined)  // stop downloading: the server sees the disconnect and stops work
+    throw e
+  }
+}
+
 /** POST and read an NDJSON stream, calling onEvent for each line as it arrives. */
 export async function streamNdjson(path: string, body: unknown, onEvent: (e: unknown) => void, signal?: AbortSignal) {
   let res: Response

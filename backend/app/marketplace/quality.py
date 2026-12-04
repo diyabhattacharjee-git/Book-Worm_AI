@@ -1,6 +1,6 @@
 """Listing quality agent: a transparent 0-100 score from observable signals.
 
-Points (docs/MARKETPLACE_INTELLIGENCE.md):
+Points (README.md, "Community marketplace and fair price"):
   completeness   30  (author 5, ISBN 10, edition/year 5, description >= 30 chars 10)
   condition      15  (stated condition)
   photos         15  (seller photos; 8 if only a stock/catalogue image)

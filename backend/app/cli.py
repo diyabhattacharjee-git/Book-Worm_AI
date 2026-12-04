@@ -7,6 +7,7 @@
     python -m app.cli check-llm                          # test the configured LLM provider(s)
     python -m app.cli promote-admin --email existing@example.com
     python -m app.cli evaluate [--k 10]
+    python -m app.cli import-indian-catalogue            # verified Indian-language editions (idempotent)
 """
 
 from __future__ import annotations
@@ -124,6 +125,16 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     print(json.dumps(out, indent=2))
 
 
+def cmd_import_indian_catalogue(_: argparse.Namespace) -> None:
+    from app.db.indian_catalogue import import_indian_catalogue
+    from app.db.session import SessionLocal
+
+    _alembic_upgrade()
+    with SessionLocal() as db:
+        result = import_indian_catalogue(db)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -144,6 +155,7 @@ def main() -> None:
     p = sub.add_parser("evaluate")
     p.add_argument("--k", type=int, default=10)
     p.set_defaults(fn=cmd_evaluate)
+    sub.add_parser("import-indian-catalogue").set_defaults(fn=cmd_import_indian_catalogue)
     args = parser.parse_args()
     args.fn(args)
 

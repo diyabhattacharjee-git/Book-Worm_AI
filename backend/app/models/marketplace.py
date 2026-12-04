@@ -6,7 +6,6 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
-    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -159,22 +158,3 @@ class ListingReport(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     listing: Mapped[MarketplaceListing] = relationship(lazy="joined")
-
-
-class CachedExternalListing(Base):
-    """Normalized snapshot of an external (e.g. eBay) listing, kept with its
-    provenance so price comparables can cite source + retrieval time."""
-
-    __tablename__ = "cached_external_listings"
-    __table_args__ = (UniqueConstraint("provider", "external_id"),)
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    provider: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
-    external_id: Mapped[str] = mapped_column(String(120), nullable=False)
-    isbn: Mapped[str | None] = mapped_column(String(13), index=True)
-    normalized_title: Mapped[str] = mapped_column(String(300), index=True, nullable=False)
-    price_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
-    currency: Mapped[str | None] = mapped_column(String(3))
-    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
-    url: Mapped[str | None] = mapped_column(String(1000))
-    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)

@@ -8,6 +8,10 @@ final(c) = sum_s w_s * norm_s(c) / sum_{s available} w_s
 * Diversity: Maximal Marginal Relevance re-ranking
       mmr(c) = lambda * final(c) - (1 - lambda) * max_{s in selected} contentsim(c, s)
   plus a cap of two books per author in one list.
+* One work, one slot: another edition (or another catalogue record) of a book already
+  in the list, or of a book the reader already has or dismissed, is never shown.
+* Implicit affinity: without stated preferences, the authors and languages of the books
+  a reader responded well to count as soft preferences (a boost, never a penalty).
 * Every recommendation carries evidence-based reasons built only from the
   signals that actually contributed.
 """
@@ -18,6 +22,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from app.core.text import normalize_name, normalize_title
 from app.recommender.collaborative import ItemCF
 from app.recommender.content import ContentModel
 from app.recommender.popularity import PopularityInfo, fit_popularity
@@ -36,6 +41,7 @@ class BookLite:
     pages: int | None
     external_rating: tuple[float | None, int | None] = (None, None)
     text: str = ""
+    work: str = ""  # the same book in another edition or catalogue record has the same key
 
 
 @dataclass
@@ -99,6 +105,14 @@ class RecResult:
     notes: list[str]
 
 
+def work_key(title: str, authors: list[str]) -> str:
+    """Title (without subtitle or leading article) plus the first author's surname: one key per work, so the
+    same book held twice (two editions, or found through two catalogues) is recommended at most once."""
+    t = normalize_title(title or "")
+    surname = normalize_name(authors[0]).split(" ")[-1] if authors else ""
+    return f"{t}|{surname}" if t else ""
+
+
 def length_bucket(pages: int | None) -> str | None:
     if not pages:
         return None
@@ -122,6 +136,9 @@ class HybridRecommender:
         self.books = books
         self.config = config
         self.cf = ItemCF(signals, min_users=cf_min_users, min_user_interactions=cf_min_user_interactions).fit()
+        langs = [b.language.lower() for b in books.values() if b.language]
+        # The catalogue's main language says nothing about a reader's taste; other languages do.
+        self.main_language = max(set(langs), key=langs.count) if langs else None
         self.popularity: dict[int, PopularityInfo] = fit_popularity(
             signals, list(books), {b.id: b.external_rating for b in books.values()}, prior_m=prior_m
         )
@@ -165,12 +182,38 @@ class HybridRecommender:
                 nearest[c] = (pos_ids[j], float(pair[row, j]))
         return scores, nearest
 
-    def _preference_scores(self, prefs: Preferences, cands: list[int]) -> tuple[dict[int, float], dict[int, dict]]:
+    def implicit_affinity(self, positives: dict[int, float]) -> tuple[set[str], set[str]]:
+        """Authors and languages of the books this reader responded well to: (author names, language codes).
+
+        An author counts once the reader liked two of their books, or one strongly (a high rating or a finished
+        book); a language counts when at least a quarter of the liked books are in it."""
+        author_weight: dict[str, float] = {}
+        lang_weight: dict[str, float] = {}
+        total = 0.0
+        for bid, w in positives.items():
+            b = self.books.get(bid)
+            if b is None or w <= 0:
+                continue
+            total += w
+            for a in b.authors:
+                author_weight[a.lower()] = author_weight.get(a.lower(), 0.0) + w
+            if b.language:
+                lang_weight[b.language.lower()] = lang_weight.get(b.language.lower(), 0.0) + w
+        authors = {a for a, w in author_weight.items() if w >= 1.5}
+        langs = {lang for lang, w in lang_weight.items() if total and w / total >= 0.25}
+        if langs <= {self.main_language}:
+            langs = set()
+        return authors, langs
+
+    def _preference_scores(self, prefs: Preferences, cands: list[int], liked_authors: set[str] | None = None,
+                           liked_langs: set[str] | None = None) -> tuple[dict[int, float], dict[int, dict]]:
         scores: dict[int, float] = {}
         evidence: dict[int, dict] = {}
         fav_g = {g.lower() for g in prefs.genres}
         fav_a = {a.lower() for a in prefs.authors}
         langs = {lang.lower() for lang in prefs.languages}
+        liked_authors = (liked_authors or set()) - fav_a
+        liked_langs = liked_langs or set()
         terms = [t.lower() for t in prefs.themes + prefs.topics]
         for c in cands:
             b = self.books[c]
@@ -183,12 +226,18 @@ class HybridRecommender:
             if a:
                 s += 0.5
                 ev["authors"] = a
+            liked = [name for name in b.authors if name.lower() in liked_authors]
+            if liked and not a:
+                s += 0.35
+                ev["liked_authors"] = liked
             if langs and b.language:
                 if b.language.lower() in langs:
                     s += 0.1
                 else:
                     s -= 0.3
                     ev["language_mismatch"] = b.language
+            elif liked_langs and b.language and b.language.lower() in liked_langs:
+                s += 0.1  # soft: languages the reader actually reads in; never a penalty for others
             if prefs.length and prefs.length != "any":
                 bucket = length_bucket(b.pages)
                 if bucket == prefs.length:
@@ -216,7 +265,10 @@ class HybridRecommender:
         positives = {b: v for b, v in user_items.items() if v >= 0.5}
         negatives = {b: v for b, v in user_items.items() if v < 0}
         exclude |= set(user_items)  # never recommend what the user already acted on
-        cands = [b for b in self.books if b not in exclude and (restrict_to is None or b in restrict_to)]
+        # ...nor another edition of it.
+        seen_works = {self.books[b].work for b in exclude if b in self.books and self.books[b].work}
+        cands = [b for b in self.books if b not in exclude and (restrict_to is None or b in restrict_to)
+                 and not (self.books[b].work and self.books[b].work in seen_works)]
         notes: list[str] = []
         if not cands:
             return RecResult([], "cold_start", [], self.cf.status(), ["No unseen books left in the catalogue."])
@@ -233,8 +285,9 @@ class HybridRecommender:
             notes.append("Picks from readers with similar taste will appear as more readers rate books.")
         raw["popularity"] = {c: self.popularity[c].score for c in cands if c in self.popularity}
         pref_ev: dict[int, dict] = {}
-        if not prefs.empty:
-            pref_raw, pref_ev = self._preference_scores(prefs, cands)
+        liked_authors, liked_langs = self.implicit_affinity(positives)
+        if not prefs.empty or liked_authors or liked_langs:
+            pref_raw, pref_ev = self._preference_scores(prefs, cands, liked_authors, liked_langs)
             raw["preference"] = pref_raw
 
         weights = {"content": self.config.w_content, "collaborative": self.config.w_collaborative,
@@ -262,11 +315,14 @@ class HybridRecommender:
         lam = self.config.diversity_lambda
         selected: list[int] = []
         author_count: dict[str, int] = {}
+        works: set[str] = set()
         remaining = list(pool)
         while remaining and len(selected) < k:
             best, best_val = None, -1e9
             for c in remaining:
                 if any(author_count.get(a, 0) >= self.config.max_per_author for a in self.books[c].authors):
+                    continue
+                if self.books[c].work and self.books[c].work in works:
                     continue
                 redundancy = max((self.content.item_similarity(c, s) for s in selected), default=0.0)
                 val = lam * final[c] - (1 - lam) * redundancy
@@ -276,6 +332,8 @@ class HybridRecommender:
                 break
             selected.append(best)
             remaining.remove(best)
+            if self.books[best].work:
+                works.add(self.books[best].work)
             for a in self.books[best].authors:
                 author_count[a] = author_count.get(a, 0) + 1
         return selected
@@ -301,6 +359,8 @@ class HybridRecommender:
                 bits = []
                 if ev.get("authors"):
                     bits.append(f"is by {', '.join(ev['authors'])}, an author you follow")
+                elif ev.get("liked_authors"):
+                    bits.append(f"is by {', '.join(ev['liked_authors'])}, whose books you've enjoyed")
                 if ev.get("genres"):
                     bits.append(f"matches your favourite genres ({', '.join(g.title() for g in ev['genres'])})")
                 if ev.get("length"):

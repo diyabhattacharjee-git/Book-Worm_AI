@@ -93,26 +93,6 @@ class Settings(BaseSettings):
     external_http_timeout_seconds: float = 8.0
     metadata_cache_ttl_hours: int = 24 * 7
 
-    # eBay Browse API (optional)
-    ebay_client_id: str = ""
-    ebay_client_secret: str = ""
-    ebay_environment: str = "sandbox"  # sandbox | production
-    ebay_marketplace_id: str = "EBAY_US"
-    ebay_cache_ttl_minutes: int = 60
-    # Seller tools (connect an eBay account, publish listings). EBAY_RUNAME is the "RuName" from the eBay
-    # developer portal (User Tokens > Get a Token from eBay via Your Application); its "auth accepted URL"
-    # must be <PUBLIC_BASE_URL>/api/ebay/callback.
-    ebay_runame: str = ""
-    # Publishing to eBay is off: BookWorm only reads second-hand listings from eBay.
-    ebay_publishing_enabled: bool = False
-    # Public https address of this site, needed so eBay can fetch listing photos. Empty = same origin only.
-    public_base_url: str = ""
-    # Marketplace Account Deletion notifications (required by eBay for production keys).
-    # Token: 32-80 chars of letters, digits, _ or -. Endpoint: the exact public URL registered with eBay,
-    # e.g. https://your-site.vercel.app/api/ebay/account-deletion
-    ebay_verification_token: str = ""
-    ebay_deletion_endpoint: str = ""
-
     # Price intelligence
     default_currency: str = "INR"
     # Explicit, user-configured conversion rates, e.g. {"USD_INR": 83.0}.
@@ -120,7 +100,7 @@ class Settings(BaseSettings):
     fx_rates_json: str = ""
     include_sample_listings_in_estimates: bool = True
 
-    # Recommendation weights (see docs/RECOMMENDER.md)
+    # Recommendation weights (see README.md, "Recommendations")
     rec_weight_content: float = 0.40
     rec_weight_collaborative: float = 0.25
     rec_weight_popularity: float = 0.15
@@ -156,14 +136,6 @@ class Settings(BaseSettings):
             return "/tmp/bookworm-uploads"  # Vercel's filesystem is read-only except /tmp
         p = Path(v)
         return str(p if p.is_absolute() else (BACKEND_DIR / p).resolve())
-
-    @field_validator("ebay_environment")
-    @classmethod
-    def _check_ebay_env(cls, v: str) -> str:
-        v = v.lower().strip()
-        if v not in {"sandbox", "production"}:
-            raise ValueError("EBAY_ENVIRONMENT must be 'sandbox' or 'production'")
-        return v
 
     @field_validator("image_storage")
     @classmethod
@@ -207,19 +179,6 @@ class Settings(BaseSettings):
         return bool(self.smtp_host and self.smtp_from)
 
     @property
-    def ebay_configured(self) -> bool:
-        return bool(self.ebay_client_id and self.ebay_client_secret)
-
-    @property
-    def ebay_seller_configured(self) -> bool:
-        return self.ebay_publishing_enabled and self.ebay_configured and bool(self.ebay_runame)
-
-    @property
-    def ebay_deletion_configured(self) -> bool:
-        return bool(re.fullmatch(r"[A-Za-z0-9_-]{32,80}", self.ebay_verification_token)
-                    and self.ebay_deletion_endpoint.startswith("https://"))
-
-    @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.frontend_origin.split(",") if o.strip()]
 
@@ -247,8 +206,6 @@ def integration_warnings(settings: Settings) -> list[str]:
     warnings: list[str] = []
     if not settings.groq_api_key and not settings.hf_token and not (settings.ollama_base_url and settings.ollama_model):
         warnings.append("No LLM provider configured: assistant and agents run in deterministic mode.")
-    if not settings.ebay_configured:
-        warnings.append("eBay credentials not configured: used-book search uses community listings only.")
     if not settings.smtp_configured:
         warnings.append("SMTP not configured: one-time codes are printed to the server log (development only).")
     if settings.hf_token and not settings.hf_model:

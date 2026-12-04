@@ -360,30 +360,6 @@ export interface Todo {
   updated_at: string
 }
 
-export interface EbayStatus {
-  market_check: boolean
-  seller_tools: boolean
-  connected: boolean
-  test_environment: boolean
-  marketplace: string
-  currency: string
-}
-
-export interface EbayMarketCheck {
-  currency: string
-  test_environment: boolean
-  total_found: number
-  estimate: PriceEstimate
-  lowest: number | null
-  items: { title: string; price: number; currency: string; condition: string; shipping_cost: number | null; shipping_known: boolean; url: string; image_url: string | null; location: string | null; country: string | null }[]
-}
-
-export interface EbayUsedBooksResult {
-  query: string
-  test_environment: boolean
-  items: { title: string; price: number; currency: string; condition: string; shipping_cost: number | null; shipping_known: boolean; url: string; image_url: string | null; location: string | null; country: string | null }[]
-}
-
 export interface ReadingPlan {
   id: number
   title: string

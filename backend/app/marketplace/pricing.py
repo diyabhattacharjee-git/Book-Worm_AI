@@ -1,6 +1,6 @@
 """Price intelligence agent: a fair asking-price range from comparable listings.
 
-Method (docs/MARKETPLACE_INTELLIGENCE.md):
+Method (README.md, "Community marketplace and fair price"):
 1. Comparables = validated listings with a price in the target currency. Other
    currencies are excluded unless FX_RATES_JSON explicitly provides a rate.
 2. Tiers: exact edition (ISBN) > same work > approximate title match. The

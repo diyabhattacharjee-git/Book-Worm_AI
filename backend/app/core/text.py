@@ -7,11 +7,44 @@ import unicodedata
 from difflib import SequenceMatcher
 
 _ARTICLES = re.compile(r"^(the|a|an)\s+")
-_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+# Everything that isn't an ASCII letter/digit or a character kept by _fold (letters, digits and marks of
+# non-Latin scripts such as Devanagari, Bengali or Tamil) separates words.
+_NON_ALNUM = re.compile(r"[^a-z0-9\u0080-\U0010ffff]+")
+
+
+def _fold(text: str) -> str:
+    """Lowercase text for matching.
+
+    Latin text behaves exactly as an ASCII fold (accents and non-ASCII Latin letters are dropped, so
+    "Café" == "cafe"), which keeps every stored `normalized_title` valid. Letters, digits and combining
+    vowel signs of other scripts are kept, so Hindi, Bengali or Tamil titles don't normalise to nothing."""
+    out: list[str] = []
+    keep_marks = False  # combining marks belong to the base letter before them
+    for ch in unicodedata.normalize("NFKD", text or ""):
+        if ord(ch) < 128:
+            out.append(ch)
+            keep_marks = False
+            continue
+        cat = unicodedata.category(ch)
+        if cat[0] == "M":
+            if keep_marks:
+                out.append(ch)
+            continue
+        if cat[0] in "LN" and not unicodedata.name(ch, "").startswith("LATIN"):
+            out.append(ch)
+            keep_marks = True
+        else:
+            keep_marks = False
+    return unicodedata.normalize("NFC", "".join(out)).lower()
 
 
 def _ascii_lower(text: str) -> str:
-    return unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    return _fold(text)
+
+
+def normalize_text(text: str) -> str:
+    """Folded words separated by single spaces (no article or subtitle handling): for free text."""
+    return re.sub(r"\s+", " ", _NON_ALNUM.sub(" ", _fold(text))).strip()
 
 
 def normalize_title(title: str) -> str:
@@ -28,6 +61,11 @@ def normalize_title(title: str) -> str:
 def normalize_name(name: str) -> str:
     n = _ascii_lower(name)
     return re.sub(r"\s+", " ", _NON_ALNUM.sub(" ", n)).strip()
+
+
+def word_tokens(text: str) -> list[str]:
+    """Search tokens in any script (ASCII words plus words in other scripts)."""
+    return normalize_text(text).split()
 
 
 def slugify(text: str) -> str:

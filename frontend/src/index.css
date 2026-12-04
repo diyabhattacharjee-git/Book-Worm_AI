@@ -134,6 +134,55 @@
   }
 }
 
+/* Thin bar at the top while the next page's code loads. Hidden for the first 150 ms so fast switches don't flash. */
+@keyframes nav-progress {
+  0% { transform: scaleX(0); opacity: 1; }
+  15% { transform: scaleX(0.35); }
+  100% { transform: scaleX(0.9); opacity: 1; }
+}
+.nav-progress {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 60;
+  height: 3px;
+  background: var(--color-gold);
+  transform-origin: left;
+  opacity: 0;
+  animation: nav-progress 8s cubic-bezier(0.1, 0.7, 0.3, 1) 150ms forwards;
+  pointer-events: none;
+}
+
+/* The assistant is preparing a reply: three dots, then a caret that follows the text as it streams in. */
+@keyframes typing-dot {
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
+}
+.typing-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+.typing-dots > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: typing-dot 1.2s infinite ease-in-out;
+}
+.typing-dots > span:nth-child(2) { animation-delay: 0.15s; }
+.typing-dots > span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes caret-blink {
+  50% { opacity: 0; }
+}
+.stream-caret {
+  display: inline-block;
+  width: 0.5ch;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--color-gold-dark);
+  animation: caret-blink 1s steps(1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

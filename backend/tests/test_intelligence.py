@@ -7,7 +7,6 @@ import pytest
 
 from app.agents import llm, used_book_graph
 from app.agents.intent import parse_rules
-from app.integrations import ebay
 from app.integrations.http import ProviderError
 from app.marketplace import providers
 from app.marketplace.identify import IdentifiedBook, identify
@@ -163,8 +162,7 @@ def test_graph_end_to_end_without_credentials():
     assert res["status"] == "ok"
     assert [t["step"] for t in res["trace"]] == [s for s, _ in used_book_graph.STEPS]
     assert res["book"]["title"] == "Atomic Habits"
-    ebay_status = next(p for p in res["providers"] if p["provider"] == "ebay")
-    assert not ebay_status["ok"] and ebay_status["skipped"]
+    assert [p["provider"] for p in res["providers"]] == ["community"], "only the community marketplace is searched"
     assert res["deals"] and all(d["listing"]["url"] for d in res["deals"])
     assert res["summary"]["source"] == "deterministic"
     assert "meet all your constraints" in res["summary"]["text"]
@@ -186,17 +184,14 @@ def test_graph_stream_emits_running_and_completed():
     assert events[-1]["type"] == "result"
 
 
-def test_provider_failure_does_not_lose_community_results(monkeypatch):
-    monkeypatch.setattr(providers, "provider_enabled", lambda key: (True, None))
-
+def test_provider_failure_becomes_an_error_result(monkeypatch):
     def boom(db, req):
-        raise ProviderError("ebay", "rate limit reached")
+        raise ProviderError("community", "database busy")
 
-    monkeypatch.setitem(providers.PROVIDERS, "ebay", ("eBay", boom))
+    monkeypatch.setitem(providers.PROVIDERS, "community", ("BookWorm community", boom))
     results = providers.search_all(providers.SearchRequest(title="Atomic Habits", isbn="9780735211292"))
-    by = {r.provider: r for r in results}
-    assert by["community"].ok and by["community"].listings
-    assert not by["ebay"].ok and by["ebay"].error == "rate limit reached"
+    assert len(results) == 1 and not results[0].ok and results[0].error == "database busy"
+    assert results[0].listings == []
 
 
 def test_llm_summary_rejected_when_inventing_numbers(monkeypatch):
@@ -214,31 +209,9 @@ def test_llm_summary_accepted_when_grounded(monkeypatch):
     assert res["summary"]["source"].startswith("llm:groq")
 
 
-# ---------------------------------------------------------- eBay adapter
-def test_ebay_normalisation_from_api_payload():
-    item = {"itemId": "v1|123|0", "title": "Atomic Habits by James Clear Hardcover", "price": {"value": "12.50", "currency": "USD"},
-            "conditionId": "4000", "condition": "Very Good", "itemWebUrl": "https://www.ebay.com/itm/123",
-            "image": {"imageUrl": "https://i.ebayimg.com/x.jpg"}, "seller": {"username": "bookshop", "feedbackPercentage": "99.1",
-                                                                         "feedbackScore": 812},
-            "shippingOptions": [{"shippingCost": {"value": "4.00", "currency": "USD"}}],
-            "itemLocation": {"country": "US", "city": "Austin"}}
-    n = ebay.normalize_item(item, NOW)
-    assert n.price == 12.5 and n.currency == "USD" and n.condition == "very_good"
-    assert n.shipping_cost == 4.0 and n.shipping_known and n.total_known_cost == 16.5
-    assert n.country == "US" and n.url == "https://www.ebay.com/itm/123"
-    assert ebay.normalize_item({**item, "itemWebUrl": "javascript:alert(1)"}, NOW) is None
-    no_ship = ebay.normalize_item({**item, "shippingOptions": []}, NOW)
-    assert no_ship.shipping_cost is None and not no_ship.total_cost_complete
-
-
-def test_ebay_not_configured_raises():
-    with pytest.raises(ProviderError):
-        ebay.search("anything")
-
-
 # ------------------------------------------------------------- endpoints
 def test_intelligence_endpoints(client):
-    r = client.post("/api/marketplace/search-used-books", json={"query": "Atomic Habits under ₹300", "include_external": False})
+    r = client.post("/api/marketplace/search-used-books", json={"query": "Atomic Habits under ₹300"})
     assert r.status_code == 200 and r.json()["status"] == "ok"
     r = client.post("/api/marketplace/estimate-price", json={"isbn": "9780735211292", "condition": "good", "asking_price": 250})
     body = r.json()
@@ -248,7 +221,7 @@ def test_intelligence_endpoints(client):
     lines = [json.loads(x) for x in s.text.strip().splitlines()]
     assert lines[-1]["type"] == "result"
     st = client.get("/api/marketplace/providers/status").json()
-    assert {p["key"] for p in st["providers"]} == {"community", "ebay"} and st["llm"]["mode"] == "deterministic"
+    assert {p["key"] for p in st["providers"]} == {"community"} and st["llm"]["mode"] == "deterministic"
     assert client.post("/api/marketplace/search-used-books", json={}).status_code == 422
 
 

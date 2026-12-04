@@ -30,3 +30,6 @@ Thumbs.db
 .vercel
 .env*
 !**/.env.example
+
+# Internal notes kept locally, not published
+docs/

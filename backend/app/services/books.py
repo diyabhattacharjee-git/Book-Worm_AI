@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.integrations import ebay
 from app.integrations.http import ProviderError
 from app.integrations.metadata import gb_raw_by_isbn
 from app.models.book import Book
@@ -168,17 +167,6 @@ def new_offers(db: Session, book: Book) -> OffersResponse:
             notes.append(f"Google Books unavailable: {exc.message}.")
     elif not isbn:
         notes.append("No ISBN on file, so price sources can't be queried precisely.")
-    if s.ebay_configured:
-        try:
-            for item in ebay.search(book.title, isbn=isbn, limit=10, db=db):
-                if item.condition == "new" and item.price is not None:
-                    offers.append(OfferOut(
-                        source="eBay", title=item.title, format=None, price=item.price, currency=item.currency,
-                        availability="Listed (availability not verified)", url=item.url, retrieved_at=item.fetched_at,
-                        note=("Shipping to India not confirmed" if item.country != "IN" else None),
-                    ))
-        except ProviderError as exc:
-            notes.append(f"eBay unavailable: {exc.message}.")
     used = used_stats(db, [book.id]).get(book.id)
     return OffersResponse(
         book_id=book.id,

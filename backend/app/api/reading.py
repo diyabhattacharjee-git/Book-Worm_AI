@@ -20,11 +20,12 @@ from app.models.reading import (
     ReadingListItem,
     ReadingPlan,
 )
-from app.models.social import INTERACTION_WEIGHTS, UserBookInteraction
+from app.models.social import UserBookInteraction
 from app.models.user import User
 from app.repositories.books import get_books, summaries
 from app.schemas.books import BookshelfIn, BookshelfUpdateIn
 from app.security.deps import get_current_user
+from app.services import bookshelf as shelf
 from app.services import reading_plan as rp
 
 router = APIRouter(tags=["reading"])
@@ -41,16 +42,6 @@ def _entry_out(e: BookshelfEntry, summary) -> dict:
         "started_on": e.started_on, "finished_on": e.finished_on, "notes": e.notes,
         "updated_at": e.updated_at,
     }
-
-
-def _sync_shelf_signal(db: Session, user_id: int, book_id: int, status: str | None) -> None:
-    db.execute(delete(UserBookInteraction).where(
-        UserBookInteraction.user_id == user_id, UserBookInteraction.book_id == book_id,
-        UserBookInteraction.type.like("shelf_%")))
-    if status:
-        typ = {"want_to_read": "shelf_want", "reading": "shelf_reading", "read": "shelf_read",
-               "abandoned": "shelf_abandoned"}[status]
-        db.add(UserBookInteraction(user_id=user_id, book_id=book_id, type=typ, weight=INTERACTION_WEIGHTS[typ]))
 
 
 @router.get("/bookshelf")
@@ -73,20 +64,7 @@ def add_to_shelf(body: BookshelfIn, user: User = Depends(get_current_user), db: 
     book = db.get(Book, body.book_id)
     if not book:
         raise not_found("Book")
-    entry = db.scalar(select(BookshelfEntry).where(BookshelfEntry.user_id == user.id, BookshelfEntry.book_id == book.id))
-    today = datetime.now(timezone.utc).date()
-    if entry:
-        entry.status = body.status
-    else:
-        entry = BookshelfEntry(user_id=user.id, book_id=book.id, status=body.status)
-        db.add(entry)
-    if body.status == "reading" and not entry.started_on:
-        entry.started_on = today
-    if body.status == "read":
-        entry.finished_on = entry.finished_on or today
-        if book.page_count:
-            entry.pages_read = book.page_count
-    _sync_shelf_signal(db, user.id, book.id, body.status)
+    entry, _ = shelf.shelve(db, user.id, book, body.status)
     try:
         db.commit()
     except IntegrityError:
@@ -107,7 +85,6 @@ def update_shelf(entry_id: int, body: BookshelfUpdateIn, user: User = Depends(ge
                  db: Session = Depends(get_db)):
     entry = _own_entry(db, entry_id, user)
     data = body.model_dump(exclude_unset=True)
-    today = datetime.now(timezone.utc).date()
     if "pages_read" in data and data["pages_read"] is not None:
         pages = entry.book.page_count
         if pages and data["pages_read"] > pages:
@@ -116,14 +93,8 @@ def update_shelf(entry_id: int, body: BookshelfUpdateIn, user: User = Depends(ge
         if entry.status == "want_to_read" and entry.pages_read > 0:
             data.setdefault("status", "reading")
     if data.get("status"):
-        entry.status = data["status"]
-        if entry.status == "reading" and not entry.started_on:
-            entry.started_on = today
-        if entry.status == "read":
-            entry.finished_on = entry.finished_on or today
-            if entry.book.page_count:
-                entry.pages_read = entry.book.page_count
-        _sync_shelf_signal(db, user.id, entry.book_id, entry.status)
+        shelf.apply_status(entry, entry.book, data["status"])
+        shelf.sync_shelf_signal(db, user.id, entry.book_id, entry.status)
     for k in ("started_on", "finished_on", "notes"):
         if k in data:
             setattr(entry, k, data[k])
@@ -136,8 +107,7 @@ def update_shelf(entry_id: int, body: BookshelfUpdateIn, user: User = Depends(ge
 @router.delete("/bookshelf/{entry_id}", status_code=204)
 def remove_from_shelf(entry_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     entry = _own_entry(db, entry_id, user)
-    _sync_shelf_signal(db, user.id, entry.book_id, None)
-    db.delete(entry)
+    shelf.unshelve(db, entry)
     db.commit()
 
 

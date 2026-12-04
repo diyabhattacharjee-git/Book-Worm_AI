@@ -1,26 +1,46 @@
-import { Bot, ChevronDown, MessageSquarePlus, RotateCcw, Send, Trash2, User as UserIcon } from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { ArrowDown, Bot, ChevronDown, MessageSquarePlus, RotateCcw, Send, Square, Trash2, User as UserIcon } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Link } from 'react-router'
 import { BookCard } from '../components/books'
 import { ComparisonTable } from '../components/ComparisonTable'
+import { Markdown } from '../components/Markdown'
 import { DealCard, PriceEstimateCard } from '../components/marketplace'
-import { CharCounter, Skeleton, Spinner } from '../components/ui'
+import { CharCounter, Skeleton } from '../components/ui'
 import { useAuth } from '../contexts/AuthContext'
 import { useConfirm } from '../contexts/ConfirmContext'
 import { useToast } from '../contexts/ToastContext'
 import { TTL, queryKey, useGet } from '../hooks/useApi'
-import { ApiError, api } from '../services/api'
+import { ApiError, api, streamSse } from '../services/api'
 import { invalidate, optimistic } from '../services/queryCache'
 import type { AssistantPayload, AssistantReply, ComparisonData, UsedSearchResult } from '../types'
+import { toPlainText } from '../utils/markdown'
 
-interface Msg { id: string; role: 'user' | 'assistant'; content: string; reply?: AssistantReply; failed?: boolean }
+interface Msg {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  reply?: AssistantReply
+  failed?: boolean
+  /** The reply is still arriving. */
+  streaming?: boolean
+  /** What the assistant is doing before any text arrives ("Checking your bookshelf…"). */
+  status?: string
+  /** A reply that ended early: stopped by the reader, or cut off by an error. */
+  ended?: 'stopped' | 'interrupted'
+  /** For an assistant reply: the user message it answers. */
+  answers?: string
+}
 interface ConversationRow { id: number; title: string; updated_at: string; messages: number }
 interface ChatResponse { conversation_id: number | null; reply: AssistantReply; context: Record<string, unknown> | null }
+interface StreamError { message: string; retry_after: number | null }
 
 const CONVERSATIONS = '/api/assistant/conversations'
+const STREAM = '/api/assistant/chat/stream'
 const MESSAGE_MAX = 1000
-const NEAR_BOTTOM_PX = 200
+// Within this distance of the end, the view keeps following a reply as it grows; further up, it stays put.
+const FOLLOW_PX = 72
 const COMPOSER_MAX_HEIGHT_PX = 160
+const ENDED_EARLY = 'The reply stopped before it finished. Please try again.'
 
 const STARTERS = [
   'What should I read next?',
@@ -28,12 +48,14 @@ const STARTERS = [
   'Compare Deep Work and Atomic Habits for a busy student',
   'Help me find a used copy of Atomic Habits under ₹250',
   'Find books similar to The Alchemist',
-  'Create a reading plan for The Little Prince over 7 days',
+  'What books are currently in my bookshelf?',
 ]
 
-function isNearBottom(el: HTMLElement | null): boolean {
-  return !el || el.scrollTop + el.clientHeight >= el.scrollHeight - NEAR_BOTTOM_PX
+function atEnd(el: HTMLElement | null): boolean {
+  return !el || el.scrollTop + el.clientHeight >= el.scrollHeight - FOLLOW_PX
 }
+
+const isAbort = (err: unknown) => (err as Error)?.name === 'AbortError'
 
 export default function Assistant() {
   const { user } = useAuth()
@@ -46,23 +68,22 @@ export default function Assistant() {
   const [context, setContext] = useState<Record<string, unknown> | null>(null)
   const [opening, setOpening] = useState<number | null>(null)
   const [chatsOpen, setChatsOpen] = useState(false)
+  const [awayFromEnd, setAwayFromEnd] = useState(false)
+  const [announcement, setAnnouncement] = useState('')
   const convs = useGet<ConversationRow[]>(user ? CONVERSATIONS : null, undefined, { userId: user?.id, ttl: TTL.medium })
   const scrollRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const abortRef = useRef<AbortController | null>(null)
   const sendingRef = useRef(false)
-  const followRef = useRef(false)
+  const followRef = useRef(true)
 
   useEffect(() => () => abortRef.current?.abort(), [])
 
-  // Follow the conversation only if the reader is already at the end of it; never pull them away from history.
-  useEffect(() => {
-    if (!followRef.current) return
-    followRef.current = false
-    const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  // Follow a growing reply only while the reader is at the end; scrolling up to re-read stops it.
+  useLayoutEffect(() => {
     const el = scrollRef.current
-    el?.scrollTo?.({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
-  }, [messages, busy])
+    if (el && followRef.current) el.scrollTop = el.scrollHeight
+  }, [messages])
 
   useEffect(() => {
     const el = composerRef.current
@@ -71,6 +92,20 @@ export default function Assistant() {
     el.style.height = `${Math.min(el.scrollHeight, COMPOSER_MAX_HEIGHT_PX)}px`
   }, [input])
 
+  function onScroll() {
+    const end = atEnd(scrollRef.current)
+    followRef.current = end
+    setAwayFromEnd((was) => (was === !end ? was : !end))
+  }
+
+  function jumpToEnd() {
+    const el = scrollRef.current
+    followRef.current = true
+    setAwayFromEnd(false)
+    const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    el?.scrollTo?.({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+  }
+
   async function deliver(text: string, userMsgId: string) {
     if (sendingRef.current) return
     sendingRef.current = true
@@ -78,19 +113,57 @@ export default function Assistant() {
     const controller = new AbortController()
     abortRef.current = controller
     const startedNew = conversationId === null
+    const replyId = crypto.randomUUID()
+    const patch = (fn: (m: Msg) => Msg) => setMessages((all) => all.map((m) => (m.id === replyId ? fn(m) : m)))
+    let finished = false
+    followRef.current = true
+    setAwayFromEnd(false)
+    // One reply per message: a retry replaces whatever was left of the previous attempt.
+    setMessages((all) => [...all.filter((m) => m.answers !== userMsgId).map((m) => (m.id === userMsgId ? { ...m, failed: false } : m)),
+      { id: replyId, role: 'assistant', content: '', streaming: true, answers: userMsgId }])
     try {
-      const r = await api.post<ChatResponse>('/api/assistant/chat', { message: text, conversation_id: conversationId, context: user ? null : context }, { signal: controller.signal })
-      setConversationId(r.conversation_id)
-      setContext(r.context)
-      followRef.current = isNearBottom(scrollRef.current)
-      setMessages((m) => [...m.map((x) => (x.id === userMsgId ? { ...x, failed: false } : x)), { id: crypto.randomUUID(), role: 'assistant', content: r.reply.text, reply: r.reply }])
-      if (user && startedNew) invalidate(CONVERSATIONS)
+      await streamSse(STREAM, { message: text, conversation_id: conversationId, context: user ? null : context }, (event, data) => {
+        if (controller.signal.aborted) return
+        if (event === 'status') {
+          const status = (data as { text: string }).text
+          patch((m) => ({ ...m, status }))
+          setAnnouncement(status)
+        } else if (event === 'delta') {
+          const piece = (data as { text: string }).text
+          patch((m) => ({ ...m, content: m.content + piece, status: undefined }))
+        } else if (event === 'done') {
+          const r = data as ChatResponse
+          finished = true
+          setConversationId(r.conversation_id)
+          setContext(r.context)
+          // The final text is authoritative: it can differ slightly from what streamed in (for example a tool's answer).
+          patch((m) => ({ ...m, content: r.reply.text, reply: r.reply, streaming: false, status: undefined }))
+          setAnnouncement(toPlainText(r.reply.text))
+          if (r.reply.payloads.some((p) => p.type === 'action' && ['shelf', 'unshelf', 'save'].includes(p.action ?? ''))) {
+            invalidate('/api/bookshelf', '/api/recommendations')
+          }
+          if (user && startedNew && r.conversation_id) invalidate(CONVERSATIONS)
+        } else if (event === 'error') {
+          const e = data as StreamError
+          throw new ApiError(503, e.message, [], e, e.retry_after)
+        }
+      }, controller.signal)
+      if (!finished) throw controller.signal.aborted ? new DOMException('Aborted', 'AbortError') : new ApiError(0, ENDED_EARLY)
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return
-      setMessages((m) => m.map((x) => (x.id === userMsgId ? { ...x, failed: true } : x)))
+      if (isAbort(err) || controller.signal.aborted) {
+        // Stopped by the reader (or they moved on): keep what they already read, marked as stopped.
+        setMessages((all) => all.flatMap((m) => (m.id !== replyId ? [m] : m.content ? [{ ...m, streaming: false, status: undefined, ended: 'stopped' as const }] : [])))
+        return
+      }
+      setMessages((all) => all.flatMap((m) => {
+        if (m.id === userMsgId) return [{ ...m, failed: true }]
+        if (m.id === replyId) return m.content ? [{ ...m, streaming: false, status: undefined, ended: 'interrupted' as const }] : []
+        return [m]
+      }))
       const wait = err instanceof ApiError && err.retryAfter ? ` You can try again in about ${err.retryAfter} seconds.` : ''
       toast.error(`${(err as Error).message}${wait}`)
     } finally {
+      if (abortRef.current === controller) abortRef.current = null
       sendingRef.current = false
       setBusy(false)
     }
@@ -107,9 +180,12 @@ export default function Assistant() {
     void deliver(message, id)
   }
 
+  function stop() {
+    abortRef.current?.abort()
+  }
+
   function retry(m: Msg) {
     if (sendingRef.current) return
-    setMessages((all) => all.map((x) => (x.id === m.id ? { ...x, failed: false } : x)))
     void deliver(m.content, m.id)
   }
 
@@ -127,6 +203,7 @@ export default function Assistant() {
     try {
       const c = await api.get<{ id: number; messages: { id: number; role: 'user' | 'assistant'; content: string; payload: AssistantReply }[] }>(`${CONVERSATIONS}/${id}`)
       setConversationId(c.id)
+      followRef.current = false
       setMessages(c.messages.map((m) => ({ id: String(m.id), role: m.role, content: m.content, reply: m.role === 'assistant' && m.payload?.payloads ? { ...m.payload, text: m.content } : undefined })))
       setChatsOpen(false)
       if (scrollRef.current) scrollRef.current.scrollTop = 0
@@ -143,6 +220,8 @@ export default function Assistant() {
     setContext(null)
     setMessages([])
     setInput('')
+    followRef.current = true
+    setAwayFromEnd(false)
     composerRef.current?.focus()
   }
 
@@ -199,25 +278,35 @@ export default function Assistant() {
         ) : <p className="text-xs text-muted"><Link to="/login?next=/assistant" className="link">Log in</Link> to save chats and let the assistant manage your shelf and plans.</p>}
       </aside>
 
-      <section className="card flex min-h-0 min-w-0 flex-col" aria-label="Chat with the reading assistant">
-        <div ref={scrollRef} tabIndex={0} className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-4 sm:p-6" aria-live="polite" aria-label="Conversation">
+      <section className="card relative flex min-h-0 min-w-0 flex-col" aria-label="Chat with the reading assistant">
+        <div ref={scrollRef} onScroll={onScroll} tabIndex={0} className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-4 sm:p-6" aria-label="Conversation">
           {messages.length === 0 && (
             <div className="py-8 text-center">
               <Bot className="mx-auto h-10 w-10 text-gold-dark" aria-hidden />
               <h1 className="mt-3 text-2xl font-semibold">Your reading assistant</h1>
-              <p className="mx-auto mt-1 max-w-md text-sm text-muted">Ask about any book, get suggestions, compare titles or find a used copy. Books and prices shown come from real records.</p>
+              <p className="mx-auto mt-1 max-w-md text-sm text-muted">Ask about any book, get suggestions, compare titles, manage your bookshelf or find a used copy from readers near you.</p>
               <div className="mx-auto mt-6 grid max-w-2xl gap-2 sm:grid-cols-2">
                 {STARTERS.map((s) => <button key={s} className="rounded-xl border border-line bg-white px-3 py-2 text-left text-sm transition-colors hover:border-ink-soft" onClick={() => send(s)} disabled={busy}>{s}</button>)}
               </div>
             </div>
           )}
           {messages.map((m) => (
-            <div key={m.id} className={`flex gap-3 ${m.role === 'user' ? 'justify-end' : ''}`}>
+            <div key={m.id} className={`flex gap-3 ${m.role === 'user' ? 'justify-end' : ''}`} data-role={m.role}>
               {m.role === 'assistant' && <span className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink text-gold"><Bot className="h-4 w-4" aria-hidden /></span>}
-              <div className={`min-w-0 ${m.role === 'user' ? 'max-w-[80%]' : 'flex-1'}`}>
-                <div className={m.role === 'user' ? `rounded-2xl rounded-tr-sm px-4 py-2 text-paper ${m.failed ? 'bg-rust' : 'bg-ink'}` : ''}>
-                  <p className={`user-text ${m.role === 'assistant' ? 'text-ink' : ''}`}>{m.content}</p>
-                </div>
+              <div className={`min-w-0 ${m.role === 'user' ? 'max-w-[80%]' : 'flex-1'}`} aria-busy={m.streaming || undefined}>
+                {m.role === 'user' ? (
+                  <div className={`rounded-2xl rounded-tr-sm px-4 py-2 text-paper ${m.failed ? 'bg-rust' : 'bg-ink'}`}>
+                    <p className="user-text">{m.content}</p>
+                  </div>
+                ) : m.streaming && !m.content ? (
+                  <Typing label={m.status} />
+                ) : (
+                  <Markdown text={m.content} streaming={m.streaming} className="text-ink [overflow-wrap:anywhere]"
+                    trailing={m.streaming ? <span className="stream-caret" aria-hidden /> : null} />
+                )}
+                {m.ended && (
+                  <p className="mt-1 text-xs text-muted">{m.ended === 'stopped' ? 'You stopped this reply.' : 'This reply was cut off.'}</p>
+                )}
                 {m.failed && (
                   <button className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-rust hover:underline disabled:opacity-60" onClick={() => retry(m)} disabled={busy}>
                     <RotateCcw className="h-3 w-3" aria-hidden />Not sent. Try again
@@ -228,14 +317,23 @@ export default function Assistant() {
               {m.role === 'user' && <span className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gold-soft text-gold-dark"><UserIcon className="h-4 w-4" aria-hidden /></span>}
             </div>
           ))}
-          {busy && <div className="pl-11"><Spinner label="Thinking" /></div>}
         </div>
+        <p className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</p>
+        {awayFromEnd && messages.length > 0 && (
+          <button type="button" onClick={jumpToEnd} className="btn-outline btn-sm absolute bottom-24 left-1/2 -translate-x-1/2 bg-paper shadow-md">
+            <ArrowDown className="h-4 w-4" aria-hidden />{busy ? 'Follow the reply' : 'Jump to latest'}
+          </button>
+        )}
         <form onSubmit={(e) => send(input, e)} className="shrink-0 rounded-b-2xl border-t border-line bg-paper p-3">
           <div className="flex items-end gap-2">
             <label htmlFor="chat-input" className="sr-only">Message</label>
             <textarea id="chat-input" ref={composerRef} rows={1} className="input resize-none" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onComposerKey}
-              placeholder="Ask about books, prices or plans…" aria-invalid={tooLong} aria-describedby="chat-counter" />
-            <button className="btn-primary" disabled={busy || !input.trim() || tooLong} aria-label="Send message"><Send className="h-4 w-4" /></button>
+              placeholder="Ask about books, your shelf, prices or plans…" aria-invalid={tooLong} aria-describedby="chat-counter" />
+            {busy ? (
+              <button type="button" className="btn-outline" onClick={stop} aria-label="Stop the reply"><Square className="h-4 w-4 fill-current" /></button>
+            ) : (
+              <button className="btn-primary" disabled={!input.trim() || tooLong} aria-label="Send message"><Send className="h-4 w-4" /></button>
+            )}
           </div>
           <div className="mt-1 flex items-center justify-between gap-3 text-xs">
             <span className="text-muted">Enter to send · Shift+Enter for a new line</span>
@@ -243,6 +341,15 @@ export default function Assistant() {
           </div>
         </form>
       </section>
+    </div>
+  )
+}
+
+function Typing({ label }: { label?: string }) {
+  return (
+    <div className="flex items-center gap-2 py-1 text-sm text-muted" role="status">
+      <span className="typing-dots" aria-hidden><span /><span /><span /></span>
+      <span>{label ?? 'Thinking…'}</span>
     </div>
   )
 }
@@ -280,6 +387,6 @@ function Payload({ p }: { p: AssistantPayload }) {
     )
   }
   if (p.type === 'plan' && p.plan_id) return <Link to="/plans" className="btn-outline btn-sm">Open your reading plan</Link>
-  if (p.type === 'action' && p.action === 'save') return <Link to="/shelf" className="btn-outline btn-sm">View your shelf</Link>
+  if (p.type === 'action' && ['save', 'shelf', 'unshelf'].includes(p.action ?? '')) return <Link to="/shelf" className="btn-outline btn-sm">View your bookshelf</Link>
   return null
 }

@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 from sqlalchemy.orm import Session
 
+from app.core.languages import language_in_text
 from app.models.book import Book
 from app.recommender.content import get_content_model
 from app.recommender.service import get_recommender
@@ -30,8 +31,6 @@ from app.repositories.books import (
     used_stats,
 )
 
-LANG_WORDS = {"hindi": "hi", "english": "en", "bengali": "bn", "bangla": "bn", "tamil": "ta", "spanish": "es",
-              "french": "fr", "german": "de", "japanese": "ja", "marathi": "mr", "telugu": "te"}
 
 FILLER = re.compile(
     r"\b(i\s+want|i'?d\s+like|i\s+need|looking\s+for|suggest|recommend|find|show\s+me|give\s+me|can\s+you|please|"
@@ -83,9 +82,7 @@ def parse_query(db: Session, text: str) -> ParsedQuery:
         pq.pages_min = int(m.group(1))
     if re.search(r"\b(long|epic|doorstopper)\b", low) and not pq.pages_max:
         pq.pages_min = pq.pages_min or 450
-    for word, code in LANG_WORDS.items():
-        if re.search(rf"\b(in|written in)\s+{word}\b", low):
-            pq.language = code
+    pq.language = language_in_text(t)
     if re.search(r"\b(beginner|beginners|newbie|introduct\w*|first book|from scratch|no experience|easy)\b", low):
         pq.level = "beginner"
     elif re.search(r"\b(advanced|in-depth|deep dive|expert|rigorous)\b", low):

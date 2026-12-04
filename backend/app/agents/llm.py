@@ -16,6 +16,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -56,6 +57,10 @@ class LLMUnavailable(Exception):
     def __init__(self, message: str, retry_after: int | None = None):
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class LLMStreamInterrupted(LLMUnavailable):
+    """The provider failed after part of a streamed reply had already been passed on."""
 
 
 _cooldown: dict[str, float] = {}
@@ -245,6 +250,133 @@ def complete(system: str, user: str, *, json_mode: bool = False, max_tokens: int
 
 
 _CALLERS = {"groq": _call_groq, "huggingface": _call_hf, "ollama": _call_ollama}
+
+
+# --------------------------------------------------------------- streaming
+# Each streamer yields the model's text as the provider produces it (real token streaming).
+def _stream_groq(messages: list[dict], max_tokens: int, temperature: float) -> Iterator[str]:
+    from groq import Groq
+
+    s = get_settings()
+    client = Groq(api_key=s.groq_api_key, timeout=s.llm_timeout_seconds, max_retries=0)
+    kwargs: dict = {"model": s.groq_model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
+                    "stream": True}
+    if _is_reasoning(s.groq_model):
+        kwargs.update(max_tokens=max_tokens + REASONING_HEADROOM, reasoning_effort="low", include_reasoning=False)
+    stream = client.chat.completions.create(**kwargs)
+    try:
+        for chunk in stream:
+            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
+    finally:
+        _close(stream)
+
+
+def _stream_hf(messages: list[dict], max_tokens: int, temperature: float) -> Iterator[str]:
+    from huggingface_hub import InferenceClient
+
+    s = get_settings()
+    client = InferenceClient(provider=s.hf_provider, model=s.hf_model, token=s.hf_token, timeout=s.llm_timeout_seconds)
+    kwargs: dict = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "stream": True}
+    if _is_reasoning(s.hf_model):
+        kwargs.update(max_tokens=max_tokens + REASONING_HEADROOM, extra_body={"reasoning_effort": "low"})
+    stream = client.chat_completion(**kwargs)
+    try:
+        for chunk in stream:
+            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
+    finally:
+        _close(stream)
+
+
+def _stream_ollama(messages: list[dict], max_tokens: int, temperature: float) -> Iterator[str]:
+    s = get_settings()
+    payload: dict = {"model": s.ollama_model, "messages": messages, "stream": True,
+                     "options": {"temperature": temperature, "num_predict": max_tokens}}
+    with httpx.stream("POST", f"{s.ollama_base_url.rstrip('/')}/api/chat", json=payload, timeout=s.llm_timeout_seconds) as resp:
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if not line.strip():
+                continue
+            data = json.loads(line)
+            text = (data.get("message") or {}).get("content")
+            if text:
+                yield text
+            if data.get("done"):
+                break
+
+
+def _close(stream: object) -> None:
+    close = getattr(stream, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # closing a finished or broken connection must not hide the real outcome
+            pass
+
+
+_STREAMERS = {"groq": _stream_groq, "huggingface": _stream_hf, "ollama": _stream_ollama}
+
+
+def stream(system: str, user: str, *, max_tokens: int = 500, history: list[dict] | None = None,
+           temperature: float = 0.1, cache_db: Session | None = None) -> Iterator[str]:
+    """Yield the reply from the first working provider as it is generated. Raises LLMUnavailable.
+
+    Failover to the next provider happens only before any text was yielded; a failure after that raises
+    LLMStreamInterrupted, because the reader has already seen part of the reply. A repeat of an identical
+    request is served from the cache (as one piece, since it was never generated again)."""
+    messages = [{"role": "system", "content": system}, *(history or []), {"role": "user", "content": user}]
+    key = _cache_key(messages, "stream", max_tokens) if cache_db is not None else None  # type: ignore[arg-type]
+    if key:
+        cached = cache_get(cache_db, key)
+        if isinstance(cached, dict) and cached.get("text"):
+            yield cached["text"]
+            return
+    now = time.time()
+    tried = []
+    for provider in _configured():
+        if _cooldown.get(provider, 0) > now:
+            continue
+        tried.append(provider)
+        for attempt in range(2):
+            parts: list[str] = []
+            pieces = _STREAMERS[provider](messages, max_tokens, temperature)
+            try:
+                for piece in pieces:
+                    parts.append(piece)
+                    yield piece
+            except Exception as exc:
+                if parts:
+                    _mark_failure(provider, exc)
+                    raise LLMStreamInterrupted("the reply was cut off", retry_after=retry_after_seconds() or None) from exc
+                status, retry_after = _http_details(exc)
+                if attempt == 0 and status == 429 and retry_after and retry_after <= SHORT_RATE_LIMIT_WAIT_SECONDS:
+                    time.sleep(retry_after)
+                    continue
+                if attempt == 0 and _is_transient(exc):
+                    time.sleep(TRANSIENT_RETRY_DELAY_SECONDS)
+                    continue
+                _mark_failure(provider, exc)
+                break
+            finally:
+                _close(pieces)
+            text = "".join(parts)
+            if not text.strip():
+                logger.warning("llm stream returned no text", extra={"data": {"provider": provider}})
+                break
+            with _lock:
+                _last_error.pop(provider, None)
+            if key:
+                cache_put(cache_db, key, "llm", {"text": text, "provider": provider, "model": _model_of(provider)},
+                          RESPONSE_CACHE_TTL)
+            return
+    raise LLMUnavailable("no LLM provider available" + (f" (tried {', '.join(tried)})" if tried else ""),
+                         retry_after=retry_after_seconds() or None)
+
+
+def _model_of(provider: str) -> str:
+    s = get_settings()
+    return {"groq": s.groq_model, "huggingface": s.hf_model, "ollama": s.ollama_model}.get(provider, "")
 
 
 def parse_json_object(text: str) -> dict:

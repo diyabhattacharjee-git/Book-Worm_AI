@@ -1,8 +1,9 @@
 import { BookMarked, ChevronDown, LogOut, Menu, Search, Shield, Store, X } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Link, NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router'
+import { Link, NavLink, Outlet, ScrollRestoration, useLocation, useNavigate, useNavigation } from 'react-router'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
+import { prefetchPage } from '../routeTable'
 
 const MAIN_NAV = [
   { to: '/discover', label: 'Discover' },
@@ -36,6 +37,8 @@ export function AppLayout() {
   const toast = useToast()
   const navigate = useNavigate()
   const location = useLocation()
+  // 'loading' while the next page's code downloads: the old page stays until the new one is ready.
+  const pending = useNavigation().state !== 'idle'
   const [mobileOpen, setMobileOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [q, setQ] = useState('')
@@ -47,6 +50,37 @@ export function AppLayout() {
     setMobileOpen(false)
     setMenuOpen(false)
   }, [location.pathname])
+
+  // Download a page's code as soon as a link to it is hovered, focused or touched.
+  useEffect(() => {
+    function onIntent(e: Event) {
+      const link = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+      if (!link || link.target === '_blank') return
+      const url = new URL(link.href, window.location.href)
+      if (url.origin === window.location.origin) prefetchPage(url.pathname)
+    }
+    document.addEventListener('pointerover', onIntent, { passive: true })
+    document.addEventListener('focusin', onIntent)
+    document.addEventListener('touchstart', onIntent, { passive: true })
+    return () => {
+      document.removeEventListener('pointerover', onIntent)
+      document.removeEventListener('focusin', onIntent)
+      document.removeEventListener('touchstart', onIntent)
+    }
+  }, [])
+
+  // When the browser is idle, fetch the main sections' code too, unless the reader asked to save data.
+  useEffect(() => {
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
+    if (conn?.saveData) return
+    const run = () => MAIN_NAV.forEach((n) => prefetchPage(n.to))
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(run, { timeout: 4000 })
+      return () => window.cancelIdleCallback(id)
+    }
+    const t = window.setTimeout(run, 2500)
+    return () => window.clearTimeout(t)
+  }, [])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -86,6 +120,8 @@ export function AppLayout() {
   return (
     <div className={`flex flex-col ${fullHeightPage ? 'h-dvh overflow-hidden' : 'min-h-dvh'}`}>
       <ScrollRestoration />
+      {pending && <div className="nav-progress" aria-hidden />}
+      <span className="sr-only" role="status" aria-live="polite">{pending ? 'Loading page' : ''}</span>
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded focus:bg-paper focus:px-3 focus:py-2">Skip to content</a>
       <header className="sticky top-0 z-40 border-b border-line bg-cream/90 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-7xl items-center gap-4 px-4 sm:px-6">
@@ -147,7 +183,7 @@ export function AppLayout() {
         )}
       </header>
 
-      <main id="main" className={`mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 ${fullHeightPage ? 'flex min-h-0 flex-col py-3 sm:py-4' : 'py-8 sm:py-10'}`}>
+      <main id="main" aria-busy={pending} className={`mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 ${fullHeightPage ? 'flex min-h-0 flex-col py-3 sm:py-4' : 'py-8 sm:py-10'}`}>
         <Outlet />
       </main>
 
@@ -165,6 +201,8 @@ export function AppLayout() {
             <Link to="/plans" className="hover:text-ink">Reading plans</Link>
             <Link to="/sell" className="hover:text-ink">Sell a book</Link>
             <Link to="/privacy" className="hover:text-ink">Privacy policy</Link>
+            <Link to="/terms" className="hover:text-ink">Terms of service</Link>
+            <Link to="/contact" className="hover:text-ink">Contact</Link>
           </div>
           <p className="text-xs leading-relaxed">
             BookWorm doesn’t process payments, hold funds or guarantee transactions, and doesn’t verify every seller.
