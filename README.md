@@ -10,14 +10,6 @@ is optional and has a working fallback. The app contains **real data only**: boo
 and Google Books, and users, ratings, reviews and listings come only from people using the app. Synthetic data
 exists solely inside the test suite (`backend/tests/factories.py`).
 
-| | |
-|---|---|
-| Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, React Router 7 (data router, route-level code splitting), Vitest |
-| Backend | Python 3.11, FastAPI, Pydantic 2, SQLAlchemy 2, Alembic, psycopg 3, httpx, Pillow |
-| ML and agents | scikit-learn (TF-IDF), NumPy/SciPy, LangGraph; optional Groq, Hugging Face or Ollama for the assistant |
-| Data | PostgreSQL on Neon in production, SQLite locally; photos in the database or Cloudinary |
-| Hosting | Vercel (static web service and Python API service) |
-
 ---
 
 ## Contents
@@ -92,8 +84,8 @@ Browser ──► Vercel (region sin1, Singapore)
 |---|---|
 | Frontend | React 19, React Router 7 (data router), TypeScript 6, Vite 8, Tailwind CSS 4, lucide-react icons |
 | Frontend checks | Vitest 5 with jsdom and Testing Library, oxlint, `tsc -b` |
-| Backend | Python 3.12 on Vercel (`backend/.python-version`; CI and local tests use 3.11), FastAPI 0.143 on Starlette 1.7, Pydantic 2, Uvicorn |
-| Data | SQLAlchemy 2.1, Alembic, PostgreSQL via psycopg 3 (SQLite for local development and tests) |
+| Backend | Python 3.12 on Vercel (`backend/.python-version`; CI and local tests use 3.11), FastAPI 0.143 on Starlette 1.7, Pydantic 2, Uvicorn, httpx, Pillow (photo checks) |
+| Data | SQLAlchemy 2.1, Alembic, PostgreSQL on Neon via psycopg 3 (SQLite for local development and tests); seller photos in the database or Cloudinary |
 | Recommender | NumPy, SciPy and scikit-learn (TF-IDF content model, collaborative signals) |
 | Assistant | Groq, Hugging Face and Ollama clients behind one provider layer; LangGraph for the used-book workflow |
 | Auth | PyJWT (HS256) in an HttpOnly cookie, bcrypt password hashes, Google Identity Services |
