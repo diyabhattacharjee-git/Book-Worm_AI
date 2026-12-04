@@ -86,6 +86,33 @@ Browser ──► Vercel (region sin1, Singapore)
   If a deployment has replaced the old page chunks, the app reloads once to fetch the new version; a second
   failure shows a manual reload button instead of looping.
 
+### Technology stack
+
+| Layer | What is used |
+|---|---|
+| Frontend | React 19, React Router 7 (data router), TypeScript 6, Vite 8, Tailwind CSS 4, lucide-react icons |
+| Frontend checks | Vitest 5 with jsdom and Testing Library, oxlint, `tsc -b` |
+| Backend | Python 3.12 on Vercel (`backend/.python-version`; CI and local tests use 3.11), FastAPI 0.143 on Starlette 1.7, Pydantic 2, Uvicorn |
+| Data | SQLAlchemy 2.1, Alembic, PostgreSQL via psycopg 3 (SQLite for local development and tests) |
+| Recommender | NumPy, SciPy and scikit-learn (TF-IDF content model, collaborative signals) |
+| Assistant | Groq, Hugging Face and Ollama clients behind one provider layer; LangGraph for the used-book workflow |
+| Auth | PyJWT (HS256) in an HttpOnly cookie, bcrypt password hashes, Google Identity Services |
+| Hosting | Vercel (static web service and Python API service), Neon PostgreSQL |
+
+### Integrations in use
+
+| Service | Used for | Needs |
+|---|---|---|
+| Open Library | Book metadata, editions, work keys and covers | nothing |
+| Google Books | Book metadata, descriptions, covers and Play Books prices | optional `GOOGLE_BOOKS_API_KEY` |
+| Groq / Hugging Face / Ollama | Assistant replies (tried in `LLM_PROVIDER_ORDER`); the assistant still answers shelf and search requests without them | any one key or a local Ollama |
+| Google sign-in | Signing in with a Google account | `GOOGLE_CLIENT_ID` |
+| SMTP (e.g. Gmail) | One-time sign-up, sign-in and reset codes | `SMTP_*` |
+| Cloudinary | Seller photo storage in production (local disk otherwise) | `CLOUDINARY_URL` |
+
+There is no external marketplace integration: listings, prices and fair-price estimates come only from the
+community marketplace.
+
 ## Quick start
 
 ```powershell
