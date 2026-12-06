@@ -367,6 +367,12 @@ function ReplyPayloads({ reply, onSuggest, disabled }: { reply: AssistantReply; 
   )
 }
 
+/** The three listings to show in the chat: the recommendation agent's picks first, then the best-ranked. */
+function topDeals(d: UsedSearchResult) {
+  const picked = new Set((d.recommendations ?? []).map((r) => r.uid))
+  return [...d.deals.filter((x) => picked.has(x.listing.uid)), ...d.deals.filter((x) => !picked.has(x.listing.uid))].slice(0, 3)
+}
+
 function Payload({ p }: { p: AssistantPayload }) {
   if (p.type === 'books' && p.items?.length) {
     return (
@@ -381,8 +387,8 @@ function Payload({ p }: { p: AssistantPayload }) {
     return (
       <div className="space-y-3">
         {d.estimate && d.deals.length > 0 && <PriceEstimateCard estimate={d.estimate} />}
-        {d.deals.slice(0, 3).map((deal, i) => <DealCard key={deal.listing.uid} deal={deal} rank={i + 1} />)}
-        {d.deals.length > 3 && <Link to={`/marketplace/find?q=${encodeURIComponent(String(d.params?.raw_query ?? d.book?.title ?? ''))}`} className="link text-sm">See all {d.deals.length} options</Link>}
+        {topDeals(d).map((deal, i) => <DealCard key={deal.listing.uid} deal={deal} rank={i + 1} />)}
+        {d.deals.length > 3 && <Link to={d.mode === 'browse' ? '/marketplace' : `/marketplace/find?q=${encodeURIComponent(String(d.params?.raw_query ?? d.book?.title ?? ''))}`} className="link text-sm">See all {d.deals.length} {d.mode === 'browse' ? 'used books' : 'options'}</Link>}
       </div>
     )
   }

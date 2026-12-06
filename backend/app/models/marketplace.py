@@ -136,7 +136,7 @@ class ListingInquiry(TimestampMixin, Base):
     message: Mapped[str] = mapped_column(Text, nullable=False)
     seller_reply: Mapped[str | None] = mapped_column(Text)
     replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    status: Mapped[str] = mapped_column(String(12), default="open", nullable=False)  # open|answered|closed
+    status: Mapped[str] = mapped_column(String(12), default="open", nullable=False)  # open|answered (closed: older rows)
 
     listing: Mapped[MarketplaceListing] = relationship(lazy="joined")
     buyer: Mapped[User] = relationship(lazy="joined")

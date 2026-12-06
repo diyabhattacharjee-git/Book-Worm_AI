@@ -171,10 +171,12 @@ export function Field({ label, error, hint, children, htmlFor, errorId }: { labe
 
 export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs: { value: T; label: string; count?: number }[]; value: T; onChange: (v: T) => void; label: string }) {
   return (
-    <div role="tablist" aria-label={label} className="flex gap-1 overflow-x-auto border-b border-line">
+    // The divider is an inset shadow so the active tab's underline can sit on it without overflowing the strip,
+    // which would otherwise give the strip a vertical scrollbar; on narrow screens it still scrolls sideways.
+    <div role="tablist" aria-label={label} className="flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--color-line)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {tabs.map((t) => (
         <button key={t.value} role="tab" aria-selected={value === t.value} onClick={() => onChange(t.value)}
-          className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors ${value === t.value ? 'border-gold text-ink' : 'border-transparent text-muted hover:text-ink'}`}>
+          className={`shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors ${value === t.value ? 'border-gold text-ink' : 'border-transparent text-muted hover:text-ink'}`}>
           {t.label}{t.count !== undefined && <span className="ml-1.5 rounded-full bg-parchment px-1.5 text-xs">{t.count}</span>}
         </button>
       ))}

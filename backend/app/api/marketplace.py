@@ -33,7 +33,7 @@ from app.schemas.marketplace import (
     ListingUpdate,
 )
 from app.security.deps import get_current_user, get_current_user_optional
-from app.services import uploads
+from app.services import notifications, uploads
 from app.services.listings import (
     LISTING_SORTS,
     apply_fields,
@@ -304,6 +304,9 @@ def send_inquiry(listing_id: int, body: InquiryIn, user: User = Depends(get_curr
         raise HTTPException(status_code=429, detail="Please wait for the seller to reply before sending more messages")
     inquiry = ListingInquiry(listing_id=listing_id, buyer_id=user.id, message=strip_control(body.message, 1500))
     db.add(inquiry)
+    db.flush()
+    db.refresh(inquiry)
+    notifications.notify_new_message(db, inquiry, sender_is_seller=False, text=inquiry.message)
     db.commit()
     db.refresh(inquiry)
     return _inquiry_out(inquiry, user)
@@ -328,7 +331,8 @@ def reply_inquiry(inquiry_id: int, body: InquiryReplyIn, user: User = Depends(ge
     # The reply (which may include contact details the seller chooses to share) is visible only to this buyer.
     inquiry.seller_reply = strip_control(body.reply, 1500)
     inquiry.replied_at = datetime.now(timezone.utc)
-    inquiry.status = "closed" if body.close else "answered"
+    inquiry.status = "answered"
+    notifications.notify_new_message(db, inquiry, sender_is_seller=True, text=inquiry.seller_reply)
     db.commit()
     return _inquiry_out(inquiry, user)
 

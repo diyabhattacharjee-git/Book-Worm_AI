@@ -1,4 +1,4 @@
-"""Deal ranking agent.
+"""Deal Ranking: a deterministic component (weighted scoring in Python, no LLM).
 
 deal = 0.30 value + 0.20 condition + 0.20 quality + 0.15 edition match
        + 0.10 delivery fit + 0.05 freshness
@@ -11,6 +11,8 @@ deal = 0.30 value + 0.20 condition + 0.20 quality + 0.15 edition match
   listing is not automatically ranked first.
 Constraints: budget (total known cost), minimum condition, delivery/location.
 Listings that miss one constraint slightly are returned as "near matches".
+When browsing several books at once, `groups` maps each listing to its book and `estimates` gives that book's
+price estimate, so a copy is only ever compared with copies of the same book.
 """
 
 from __future__ import annotations
@@ -95,16 +97,24 @@ def _constraint_check(it: NormalizedListing, c: Constraints) -> tuple[list[str],
 
 
 def rank(listings: list[NormalizedListing], quality: dict[str, QualityReport], est: PriceEstimate | None,
-         verdicts: dict[str, dict], c: Constraints) -> list[RankedDeal]:
-    priced = sorted([it.total_known_cost for it in listings if it.total_known_cost is not None])
+         verdicts: dict[str, dict], c: Constraints, *, groups: dict[str, str] | None = None,
+         estimates: dict[str, PriceEstimate] | None = None) -> list[RankedDeal]:
+    peers: dict[str, list[float]] = {}
+    for it in listings:
+        if it.total_known_cost is not None:
+            peers.setdefault((groups or {}).get(it.uid, ""), []).append(it.total_known_cost)
+    for costs in peers.values():
+        costs.sort()
     out: list[RankedDeal] = []
     for it in listings:
         q = quality[it.uid]
+        priced = peers.get((groups or {}).get(it.uid, ""), [])
+        item_est = estimates.get((groups or {}).get(it.uid, "")) if estimates is not None else est
         hard, soft, fit = _constraint_check(it, c)
         comp: dict[str, float] = {}
         typical = None
-        if est and est.status in ("ok", "rule_based") and est.median and it.currency == est.currency:
-            typical = est.median * CONDITION_FACTOR.get(it.condition, 1.0) / CONDITION_FACTOR.get(est.condition, 1.0)
+        if item_est and item_est.status in ("ok", "rule_based") and item_est.median and it.currency == item_est.currency:
+            typical = item_est.median * CONDITION_FACTOR.get(it.condition, 1.0) / CONDITION_FACTOR.get(item_est.condition, 1.0)
         if typical and it.total_known_cost is not None:
             adv = max(-0.5, min(0.35, (typical - it.total_known_cost) / typical))
             comp["value"] = (adv + 0.5) / 0.85

@@ -82,8 +82,11 @@ def _deliver(email: str, subject: str, text: str, html: str | None) -> None:
         send_email(email, subject, text, html)
     except EmailNotConfigured:
         raise HTTPException(status_code=503, detail="Email delivery isn't available right now. Please try again later.")
-    except EmailSendFailed:
-        raise HTTPException(status_code=502, detail="We couldn't send the email. Check the address and try again.")
+    except EmailSendFailed as exc:
+        if exc.recipient_refused:
+            raise HTTPException(status_code=502, detail="We couldn't send the email to that address. Check it and try again.")
+        raise HTTPException(status_code=503, detail="We couldn't send the email right now. Please try again in a few minutes.",
+                            headers={"Retry-After": "60"})
 
 
 def verify(db: Session, email: str, purpose: str, code: str) -> EmailOTP:

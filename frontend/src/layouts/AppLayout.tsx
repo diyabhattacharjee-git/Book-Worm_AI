@@ -1,6 +1,7 @@
 import { BookMarked, ChevronDown, LogOut, Menu, Search, Shield, Store, X } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, NavLink, Outlet, ScrollRestoration, useLocation, useNavigate, useNavigation } from 'react-router'
+import { NotificationBell } from '../components/NotificationBell'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import { prefetchPage } from '../routeTable'
@@ -138,6 +139,7 @@ export function AppLayout() {
           </form>
           <div className="ml-auto flex items-center gap-2 md:ml-0">
             <Link to="/sell" className="btn-forest btn-sm hidden sm:inline-flex"><Store className="h-4 w-4" aria-hidden />Sell a book</Link>
+            {user && <NotificationBell />}
             {user ? (
               <div className="relative" ref={menuRef}>
                 <button onClick={() => setMenuOpen((o) => !o)} aria-expanded={menuOpen} aria-haspopup="menu"

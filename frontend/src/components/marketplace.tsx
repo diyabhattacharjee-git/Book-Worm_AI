@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Circle, Heart, Image as ImageIcon, Loader2, MapPin, ShieldAlert, Truck, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Circle, Heart, Image as ImageIcon, Loader2, MapPin, ShieldAlert, Sparkles, Truck, XCircle } from 'lucide-react'
 import { Link } from 'react-router'
 import type { Deal, Listing, PriceEstimate, PriceVerdict, TraceStep } from '../types'
 import { CONDITION_LABELS, money, relativeTime } from '../utils/format'
@@ -62,7 +62,7 @@ export function ListingCard({ listing, onFavorite }: { listing: Listing; onFavor
   )
 }
 
-const STEP_ORDER = ['understand', 'identify', 'search', 'validate', 'estimate', 'quality', 'rank', 'explain']
+const STEP_ORDER = ['understand', 'identify', 'search', 'validate', 'estimate', 'quality', 'rank', 'recommend']
 
 /** Shows only steps that have actually started (from the backend stream). */
 export function WorkflowStatus({ steps, running }: { steps: TraceStep[]; running: boolean }) {
@@ -163,6 +163,9 @@ export function DealCard({ deal, rank }: { deal: Deal; rank: number }) {
           <Badge tone={deal.deal.group === 'match' ? 'forest' : deal.deal.group === 'near_match' ? 'gold' : 'neutral'}>{groupLabel}</Badge>
         </div>
         <h3 className="user-text mt-2 font-serif text-lg font-semibold leading-snug">{l.title}</h3>
+        {deal.recommendation && (
+          <p className="mt-1 flex gap-1.5 text-sm text-forest"><Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /><span><span className="font-medium">{deal.recommendation.personal ? 'Picked for you' : 'Recommended'}:</span> <span className="user-text">{deal.recommendation.why}</span></span></p>
+        )}
         <p className="text-xs text-muted">
           {[l.author, l.edition_text, l.isbn && `ISBN ${l.isbn}`].filter(Boolean).join(' · ')}
           {' · '}match: {l.match.replace('_', ' ')}

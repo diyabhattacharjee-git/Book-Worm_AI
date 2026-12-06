@@ -1,12 +1,13 @@
 import { Eye, MessageCircle, Package, Store } from 'lucide-react'
-import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useSearchParams } from 'react-router'
 import { ConditionBadge, StatusBadge } from '../components/marketplace'
 import { CharCounter, EmptyState, ErrorState, ListSkeleton, Notice, PageHeader, Tabs } from '../components/ui'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import { TTL, queryKey, useGet } from '../hooks/useApi'
 import { api } from '../services/api'
+import { markConversationsRead } from '../services/notifications'
 import { invalidate, optimistic } from '../services/queryCache'
 import type { Inquiry, Listing } from '../types'
 import { money, relativeTime } from '../utils/format'
@@ -27,6 +28,13 @@ export default function SellerDashboard() {
   const [tab, setTab] = useState<Tab>(params.get('tab') === 'messages' ? 'messages' : 'active')
   const [pending, setPending] = useState<Set<number>>(new Set())
   const key = queryKey(DASHBOARD, undefined, user?.id)
+  // A notification link can arrive while this page is already open: show the messages again.
+  const { key: navKey } = useLocation()
+  const [seenNav, setSeenNav] = useState(navKey)
+  if (seenNav !== navKey) {
+    setSeenNav(navKey)
+    if (params.get('tab') === 'messages') setTab('messages')
+  }
 
   async function act(l: Listing, path: string, status: ListingStatus, msg: string) {
     if (pending.has(l.id)) return
@@ -74,7 +82,7 @@ export default function SellerDashboard() {
           { value: 'messages', label: 'Messages', count: d.inquiries.length },
         ]} />
         <div className="mt-6">
-          {tab === 'messages' ? <Messages inquiries={d.inquiries} onReplied={() => invalidate(DASHBOARD)} /> : listings.length === 0 ? (
+          {tab === 'messages' ? <Messages inquiries={d.inquiries} onReplied={() => invalidate(DASHBOARD)} focusId={Number(params.get('inquiry')) || null} /> : listings.length === 0 ? (
               <EmptyState title={tab === 'active' ? 'No active listings' : `No ${tab} listings`} action={tab === 'active' ? <Link to="/sell" className="btn-forest">List a book</Link> : undefined}>
                 {tab === 'active' ? 'Have a book you’ve finished? List it in under a minute.' : 'Nothing here yet.'}
               </EmptyState>
@@ -119,17 +127,38 @@ function Stat({ icon: Icon, label, value }: { icon: typeof Eye; label: string; v
   )
 }
 
-export function Messages({ inquiries, onReplied }: { inquiries: Inquiry[]; onReplied: () => void }) {
+/** A buyer's or seller's conversations. `focusId` (from a notification link) is scrolled to and highlighted.
+ *  Showing the conversations marks their notifications read. */
+export function Messages({ inquiries, onReplied, focusId = null }: { inquiries: Inquiry[]; onReplied: () => void; focusId?: number | null }) {
   const toast = useToast()
   const [drafts, setDrafts] = useState<Record<number, string>>({})
   const [sending, setSending] = useState<number | null>(null)
+  const focusRef = useRef<HTMLLIElement>(null)
+  const ids = inquiries.map((q) => q.id).join(',')
 
-  async function reply(q: Inquiry, close = false) {
+  useEffect(() => {
+    void markConversationsRead(ids ? ids.split(',').map(Number) : [])
+  }, [ids])
+
+  useEffect(() => {
+    focusRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [focusId, ids])
+
+  // The notified message may be newer than the list on screen: fetch it once.
+  const refetched = useRef<number | null>(null)
+  useEffect(() => {
+    if (focusId && refetched.current !== focusId && !inquiries.some((q) => q.id === focusId)) {
+      refetched.current = focusId
+      onReplied()
+    }
+  }, [focusId, inquiries, onReplied])
+
+  async function reply(q: Inquiry) {
     const text = (drafts[q.id] ?? '').trim()
     if (!text || sending !== null) return
     setSending(q.id)
     try {
-      await api.post(`/api/marketplace/inquiries/${q.id}/reply`, { reply: text, close })
+      await api.post(`/api/marketplace/inquiries/${q.id}/reply`, { reply: text })
       toast.success('Reply sent. Only this buyer can see it.')
       setDrafts((d) => ({ ...d, [q.id]: '' }))
       onReplied()
@@ -146,19 +175,19 @@ export function Messages({ inquiries, onReplied }: { inquiries: Inquiry[]; onRep
         const draft = drafts[q.id] ?? ''
         const invalid = !draft.trim() || draft.length > REPLY_MAX || sending !== null
         return (
-          <li key={q.id} className="card p-4 text-sm">
+          <li key={q.id} id={`inquiry-${q.id}`} ref={q.id === focusId ? focusRef : undefined} className={`card p-4 text-sm ${q.id === focusId ? 'ring-2 ring-gold/60' : ''}`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="min-w-0"><strong>{q.role === 'seller' ? q.buyer.display_name : q.seller.display_name}</strong> about <Link to={`/marketplace/listings/${q.listing_id}`} className="link">{q.listing_title}</Link></p>
-              <span className="text-xs text-muted">{relativeTime(q.created_at)} · {q.status}</span>
+              <span className="text-xs text-muted">{relativeTime(q.created_at)} · {q.status === 'open' ? 'awaiting reply' : 'replied'}</span>
             </div>
             <p className="user-text mt-2 rounded-lg bg-parchment px-3 py-2">{q.message}</p>
             {q.seller_reply && <div className="mt-2 rounded-lg border border-forest/30 bg-forest-soft px-3 py-2"><span className="text-xs text-muted">{q.role === 'seller' ? 'Your reply' : 'Seller replied'} · {relativeTime(q.replied_at)}</span><p className="user-text">{q.seller_reply}</p></div>}
-            {q.role === 'seller' && q.status !== 'closed' && (
+            {q.role === 'seller' && (
               <div className="mt-3 space-y-2">
                 <label htmlFor={`r-${q.id}`} className="sr-only">Reply</label>
                 <textarea id={`r-${q.id}`} className="input" rows={2} placeholder="Reply privately. Share contact details only if you want to." value={draft} onChange={(e) => setDrafts((d) => ({ ...d, [q.id]: e.target.value }))} />
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex gap-2"><button className="btn-primary btn-sm" disabled={invalid} onClick={() => reply(q)}>{sending === q.id ? 'Sending…' : 'Send reply'}</button><button className="btn-ghost btn-sm" disabled={invalid} onClick={() => reply(q, true)}>Reply & close</button></div>
+                  <button className="btn-primary btn-sm" disabled={invalid} onClick={() => reply(q)}>{sending === q.id ? 'Sending…' : 'Send reply'}</button>
                   <CharCounter value={draft.length} max={REPLY_MAX} warnAt={0.8} />
                 </div>
               </div>

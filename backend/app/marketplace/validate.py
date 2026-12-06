@@ -1,10 +1,14 @@
-"""Listing validation, book matching and de-duplication agent (deterministic).
+"""Listing Validation: a deterministic component (plain Python, no LLM) of the used-book workflow.
+
+It checks book matching, removes duplicates and inactive or irrelevant listings, and records data-quality issues.
 
 Match classes relative to the identified book:
 * exact       - listing ISBN is one of the identified edition ISBNs
 * same_work   - linked to the same catalogue work, edition unknown or different
 * approximate - title (and author, when known) match strongly but no ISBN/link
 * unmatched   - excluded as probably a different book (kept in `excluded`)
+When browsing (no particular book was asked for) every active listing is relevant: listings are grouped by
+catalogue work (or title), so pricing and ranking compare each copy only with copies of the same book.
 Listings are never dropped just for missing optional fields; issues are recorded.
 """
 
@@ -60,7 +64,12 @@ def classify_match(item: NormalizedListing, book: IdentifiedBook) -> tuple[str, 
     return "unmatched", round(sim, 2), "Title doesn't match the requested book closely enough."
 
 
-def validate_and_dedupe(items: list[NormalizedListing], book: IdentifiedBook, now: datetime | None = None
+def browse_group(it: NormalizedListing) -> str:
+    """Which listings count as copies of the same book when browsing."""
+    return f"book:{it.book_id}" if it.book_id else f"title:{normalize_title(it.title)}"
+
+
+def validate_and_dedupe(items: list[NormalizedListing], book: IdentifiedBook | None, now: datetime | None = None
                         ) -> tuple[list[NormalizedListing], list[dict]]:
     now = now or datetime.now(timezone.utc)
     kept: list[NormalizedListing] = []
@@ -97,7 +106,10 @@ def validate_and_dedupe(items: list[NormalizedListing], book: IdentifiedBook, no
             issues.append(f"Item located in {it.country}; shipping to India not confirmed")
         if it.is_sample:
             issues.append("Sample data (not a real listing)")
-        match, conf, note = classify_match(it, book)
+        if book is None:  # browsing: relevance is not in question, only the copy's own data
+            match, conf, note = ("same_work", 0.8, None) if it.book_id else ("approximate", 0.6, None)
+        else:
+            match, conf, note = classify_match(it, book)
         if match == "unmatched":
             excluded.append({"uid": it.uid, "title": it.title, "provider": it.provider, "reason": note or "Different book"})
             continue

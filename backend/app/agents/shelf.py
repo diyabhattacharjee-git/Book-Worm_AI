@@ -56,6 +56,12 @@ _STATUS_CMD = re.compile(
 _ADD_CMD = re.compile(
     r"\b(?:add|save|put|place|keep|shelve)\s+(?P<obj>.+?)\s+(?:to|on|onto|in|into|under)\s+(?:my\s+|the\s+)?"
     rf"(?P<target>(?:[\w'-]+\s+){{0,3}}?(?:{SHELF_NOUN}|list|pile|want[\s-]to[\s-]read|to[\s-]read|currently[\s-]reading))\b", re.I)
+# "add X" / "can you add X and Y also" with no shelf named: in the reading assistant that means the bookshelf.
+_BARE_ADD = re.compile(r"^\W*(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:also\s+)?(?:add|shelve)\s+"
+                       r"(?P<obj>.+?)\s*[.!?]*$", re.I)
+_NOT_A_BOOK_OBJ = re.compile(r"\b(?:to|into|onto|in|on)\s+(?:my|the|a|this)\b|^(?:more|some|another|a\s+few|something|"
+                             r"anything|a\s+book|books|it\s+to)\b", re.I)
+MAX_TITLES_PER_REQUEST = 6
 _REMOVE_CMD = re.compile(
     rf"\b(?:remove|delete|drop|clear)\s+(?P<obj>.+?)(?:\s+(?:from|off|out\s+of)\s+(?:my\s+|the\s+)?(?:[\w-]+\s+)?{SHELF_NOUN})?\s*[.!?]*$", re.I)
 _TAKE_OFF_CMD = re.compile(rf"\btake\s+(?P<obj>.+?)\s+(?:off|out\s+of)\s+(?:my\s+|the\s+)?(?:[\w-]+\s+)?{SHELF_NOUN}\b", re.I)
@@ -123,8 +129,9 @@ def _filter_status(message: str) -> str | None:
 
 def _clean_obj(obj: str) -> str:
     obj = obj.strip().strip("\"'“”‘’").strip()
-    obj = re.sub(r"^(?:the\s+(?:book|novel)\s+|book\s+)", "", obj, flags=re.I)
-    return re.sub(r"\s+(?:please|for me|now)$", "", obj, flags=re.I).strip("\"'“”‘’ ").strip()
+    obj = re.sub(r"^(?:both\s+|also\s+)?(?:the\s+(?:book|novel)s?\s+|books?\s+)", "", obj, flags=re.I)
+    obj = re.sub(r"(?:\s+(?:please|for me|now|also|too|as well))+$", "", obj, flags=re.I)
+    return obj.strip("\"'“”‘’ ,.").strip()
 
 
 def detect(message: str) -> ShelfRequest | None:
@@ -138,6 +145,8 @@ def detect(message: str) -> ShelfRequest | None:
             return ShelfRequest("status", obj=_clean_obj(hit.group("obj")), status=status)
     if hit := _ADD_CMD.search(m):
         return ShelfRequest("add", obj=_clean_obj(hit.group("obj")), status=_target_status(hit.group("target")) or "want_to_read")
+    if (hit := _BARE_ADD.match(m)) and not _NOT_A_BOOK_OBJ.search(hit.group("obj")) and _clean_obj(hit.group("obj")):
+        return ShelfRequest("add", obj=_clean_obj(hit.group("obj")), status="want_to_read")
     if hit := (_TAKE_OFF_CMD.search(m) or _REMOVE_CMD.search(m)):
         obj = _clean_obj(hit.group("obj"))
         if HAS_SHELF_NOUN.search(m) or REFERENCE.match(obj):
@@ -380,7 +389,54 @@ def _resolve_for_write(db: Session, user: User, req: ShelfRequest, ctx: dict, *,
                 "name, for example “add Godaan by Premchand to my bookshelf”?"), False
 
 
+def split_titles(db: Session, obj: str) -> list[str]:
+    """"It Ends with Us, It Starts with Us and Chokher Bali" -> three titles. A title that itself contains
+    "and" ("Pride and Prejudice") is kept whole when the catalogue knows it."""
+    if not obj or REFERENCE.match(obj):
+        return [obj] if obj else []
+    out: list[str] = []
+    for part in re.split(r"\s*(?:,|;|\s&\s|\band\s+also\b)\s*", obj):
+        part = _clean_obj(re.sub(r"^(?:and|also)\s+", "", part.strip(), flags=re.I))
+        if not part:
+            continue
+        if re.search(r"\s+and\s+", part, re.I) and not _catalogue_candidates(db, *_split_author(part)):
+            out.extend(_clean_obj(x) for x in re.split(r"\s+and\s+(?!the\b|a\b|an\b|of\b)", part, flags=re.I) if _clean_obj(x))
+        else:
+            out.append(part)
+    return list(dict.fromkeys(out))[:MAX_TITLES_PER_REQUEST]
+
+
+def _add_several(db: Session, user: User, titles: list[str], status: str, ctx: dict) -> tuple[str, list[dict]]:
+    books: list[Book] = []
+    missing: list[str] = []
+    unsure: list[str] = []
+    for title in titles:
+        found, problem, ambiguous = _resolve_for_write(db, user, ShelfRequest("add", obj=title, status=status), ctx,
+                                                       allow_lookup=True)
+        name = _split_author(title)[0]
+        if problem or not found:
+            missing.append(name)
+        elif ambiguous:
+            unsure.append(name)
+        elif all(found[0].id != b.id for b in books):
+            books.append(found[0])
+    notes = []
+    if missing:
+        notes.append(f"I couldn't find {' or '.join(_q(t) for t in missing)}. Could you check the spelling, or add the "
+                     "author's name?")
+    if unsure:
+        notes.append(f"More than one book is called {' or '.join(_q(t) for t in unsure)}; tell me the author and I'll add "
+                     "the right one.")
+    if not books:
+        return " ".join(notes) or "Which books would you like me to add?", []
+    text, payloads = _shelve(db, user, books, status, ctx)
+    return " ".join([text, *notes]), payloads
+
+
 def add(db: Session, user: User, req: ShelfRequest, ctx: dict) -> tuple[str, list[dict]]:
+    titles = split_titles(db, req.obj or "")
+    if len(titles) > 1:
+        return _add_several(db, user, titles, req.status or "want_to_read", ctx)
     books, problem, ambiguous = _resolve_for_write(db, user, req, ctx, allow_lookup=True)
     if problem:
         return problem, []

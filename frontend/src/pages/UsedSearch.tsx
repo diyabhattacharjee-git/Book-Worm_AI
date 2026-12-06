@@ -158,13 +158,14 @@ function Results({ result, onChooseTitle }: { result: UsedSearchResult; onChoose
   if (result.status === 'needs_clarification') {
     return <Notice tone="warn" title="Which book?">{result.summary.text}</Notice>
   }
-  const groups: [Deal['deal']['group'], string][] = [['match', 'Best options'], ['near_match', 'Near matches'], ['other', 'Other listings']]
+  const groups: [Deal['deal']['group'], string][] = [['match', result.mode === 'browse' ? 'Available used books' : 'Best options'], ['near_match', 'Near matches'], ['other', 'Other listings']]
   const b = result.book
+  const browsing = result.mode === 'browse'
   let rank = 0
   return (
     <>
       <div className="card p-5">
-        <p className="eyebrow mb-1">Summary</p>
+        <p className="eyebrow mb-1">{browsing ? 'Available now' : 'Summary'}</p>
         <p className="text-ink">{result.summary.text}</p>
       </div>
 
@@ -195,7 +196,7 @@ function Results({ result, onChooseTitle }: { result: UsedSearchResult; onChoose
 
       {result.deals.length === 0 && result.status !== 'ok' && (
         <EmptyState title="No matching listings right now" action={<Link to="/sell" className="btn-outline">Selling one? List it</Link>}>
-          Nothing available was found for this book in the searched sources.
+          {browsing ? 'No second-hand books match right now. New copies are listed often, so check again soon.' : 'Nothing available was found for this book in the searched sources.'}
         </EmptyState>
       )}
 

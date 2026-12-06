@@ -1,6 +1,6 @@
 import { Heart } from 'lucide-react'
 import { useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation, useSearchParams } from 'react-router'
 import { BookCard, BookGrid } from '../components/books'
 import { ListingCard } from '../components/marketplace'
 import { EmptyState, ErrorState, ListSkeleton, PageHeader, Tabs } from '../components/ui'
@@ -18,7 +18,15 @@ const FAVORITES = '/api/marketplace/favorites'
 export default function Saved() {
   const { user } = useAuth()
   const toast = useToast()
-  const [tab, setTab] = useState<Tab>('listings')
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState<Tab>(params.get('tab') === 'messages' ? 'messages' : 'listings')
+  // A notification link can arrive while this page is already open: show the messages again.
+  const { key: navKey } = useLocation()
+  const [seenNav, setSeenNav] = useState(navKey)
+  if (seenNav !== navKey) {
+    setSeenNav(navKey)
+    if (params.get('tab') === 'messages') setTab('messages')
+  }
   const userId = user?.id
   const favs = useGet<Listing[]>(FAVORITES, undefined, { userId, ttl: TTL.medium })
   const wish = useGet<{ items: ShelfEntry[] }>('/api/bookshelf', { status: 'want_to_read' }, { userId, ttl: TTL.medium, enabled: tab === 'wishlist' })
@@ -59,7 +67,7 @@ export default function Saved() {
         ) : (
           <BookGrid>{wishlistBooks.map((b) => <BookCard key={b.id} book={b} footer={<Link to={`/marketplace/find?title=${encodeURIComponent(b.title)}`} className="link text-xs">Find a used copy</Link>} />)}</BookGrid>
         ))}
-        {tab === 'messages' && (inquiries.loading ? <ListSkeleton rows={3} /> : inquiries.error ? <ErrorState error={inquiries.error} onRetry={inquiries.reload} /> : <Messages inquiries={inquiries.data ?? []} onReplied={inquiries.reload} />)}
+        {tab === 'messages' && (inquiries.loading ? <ListSkeleton rows={3} /> : inquiries.error ? <ErrorState error={inquiries.error} onRetry={inquiries.reload} /> : <Messages inquiries={inquiries.data ?? []} onReplied={inquiries.reload} focusId={Number(params.get('inquiry')) || null} />)}
       </div>
     </div>
   )

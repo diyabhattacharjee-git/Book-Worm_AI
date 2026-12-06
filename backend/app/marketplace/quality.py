@@ -1,4 +1,5 @@
-"""Listing quality agent: a transparent 0-100 score from observable signals.
+"""Quality Assessment: a deterministic component (no LLM) giving a transparent 0-100 score and neutral risk
+flags from observable signals.
 
 Points (README.md, "Community marketplace and fair price"):
   completeness   30  (author 5, ISBN 10, edition/year 5, description >= 30 chars 10)

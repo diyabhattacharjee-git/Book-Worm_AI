@@ -19,6 +19,7 @@ from app.models.marketplace import (
     MarketplaceProvider,
 )
 from app.models.media import StoredImage
+from app.models.notification import Notification
 from app.models.reading import (
     BookshelfEntry,
     Conversation,
@@ -46,7 +47,7 @@ __all__ = [
     "ModelArtifact",
     "Author", "Book", "BookEdition", "ExternalCache", "Genre", "book_authors", "book_genres",
     "ListingFavorite", "ListingImage", "ListingInquiry", "ListingReport",
-    "MarketplaceListing", "MarketplaceProvider", "StoredImage",
+    "MarketplaceListing", "MarketplaceProvider", "Notification", "StoredImage",
     "BookshelfEntry", "Conversation", "ConversationMessage", "ReadingGoal", "ReadingList",
     "ReadingListItem", "ReadingPlan", "ReadingPlanItem", "ReadingTask",
     "AuditLog", "RecommendationEvaluationRun", "RecommendationEvent", "Review", "ReviewHelpfulVote",

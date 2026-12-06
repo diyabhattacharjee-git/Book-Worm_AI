@@ -6,6 +6,10 @@
 * A rate limit pauses that provider for as long as it asks (Retry-After), transient
   errors are retried once, and requests the provider rejected don't pause it at all.
   If no provider can answer, LLMUnavailable tells the caller when to try again.
+* Groq may have two API keys (GROQ_API_KEY, GROQ_API_KEY_2, from different accounts). Each key is its
+  own slot with its own cooldown, and successive requests start from alternating keys, so the load is
+  shared equally. When one key is rate-limited the request moves straight to the other key, and only
+  then to the next provider.
 * LLM output is treated as untrusted: callers validate it before use.
 """
 
@@ -63,20 +67,59 @@ class LLMStreamInterrupted(LLMUnavailable):
     """The provider failed after part of a streamed reply had already been passed on."""
 
 
+# Cooldowns and errors are kept per slot: "groq:1", "groq:2" (one per Groq key), "huggingface", "ollama".
 _cooldown: dict[str, float] = {}
 _last_error: dict[str, str] = {}
 _lock = threading.Lock()
+_groq_turn = 0  # which Groq key the next request starts with
+
+
+@dataclass(frozen=True)
+class _Slot:
+    provider: str
+    slot_id: str
+    api_key: str | None = None  # only Groq slots carry their own key
 
 
 def _configured() -> list[str]:
     s = get_settings()
     order = [p.strip() for p in s.llm_provider_order.split(",") if p.strip()]
     available = {
-        "groq": bool(s.groq_api_key and s.groq_model),
+        "groq": bool(s.groq_keys and s.groq_model),
         "huggingface": bool(s.hf_token and s.hf_model),
         "ollama": bool(s.ollama_base_url and s.ollama_model),
     }
     return [p for p in order if available.get(p)]
+
+
+def _groq_slot_ids() -> list[str]:
+    return [f"groq:{n}" for n in range(1, len(get_settings().groq_keys) + 1)]
+
+
+def _slots(*, rotate: bool = False) -> list[_Slot]:
+    """Every configured provider slot in the order to try them.
+
+    With rotate=True (one call per request), the Groq keys take turns at going first."""
+    global _groq_turn
+    out: list[_Slot] = []
+    for provider in _configured():
+        if provider != "groq":
+            out.append(_Slot(provider, provider))
+            continue
+        keys = get_settings().groq_keys
+        start = 0
+        if rotate:
+            with _lock:
+                start = _groq_turn % len(keys)
+                _groq_turn += 1
+        for i in range(len(keys)):
+            n = (start + i) % len(keys)
+            out.append(_Slot("groq", f"groq:{n + 1}", keys[n]))
+    return out
+
+
+def _slot_ids_of(provider: str) -> list[str]:
+    return _groq_slot_ids() if provider == "groq" else [provider]
 
 
 def status() -> dict:
@@ -84,23 +127,27 @@ def status() -> dict:
     now = time.time()
     providers = {}
     for name, model, configured in (
-        ("groq", s.groq_model, bool(s.groq_api_key)),
+        ("groq", s.groq_model, bool(s.groq_keys)),
         ("huggingface", s.hf_model, bool(s.hf_token and s.hf_model)),
         ("ollama", s.ollama_model, bool(s.ollama_base_url and s.ollama_model)),
     ):
+        ids = _slot_ids_of(name) if configured else [name]
+        ready = [i for i in ids if _cooldown.get(i, 0) <= now]
         providers[name] = {
             "configured": configured,
             "model": model if configured else None,
-            "cooling_down": _cooldown.get(name, 0) > now,
-            "last_error": _last_error.get(name),
+            "cooling_down": configured and not ready,
+            "last_error": next((_last_error[i] for i in ids if i in _last_error), None),
         }
-    active = [p for p in _configured() if _cooldown.get(p, 0) <= now]
+        if name == "groq" and configured:
+            providers[name].update(keys=len(ids), keys_ready=len(ready))
+    active = list(dict.fromkeys(sl.provider for sl in _slots() if _cooldown.get(sl.slot_id, 0) <= now))
     return {"providers": providers, "active_order": active, "mode": f"llm:{active[0]}" if active else "deterministic"}
 
 
 def is_available() -> bool:
     now = time.time()
-    return any(_cooldown.get(p, 0) <= now for p in _configured())
+    return any(_cooldown.get(sl.slot_id, 0) <= now for sl in _slots())
 
 
 def _http_details(exc: Exception) -> tuple[int | None, int | None]:
@@ -116,7 +163,7 @@ def _http_details(exc: Exception) -> tuple[int | None, int | None]:
 
 
 def _mark_failure(provider: str, exc: Exception) -> None:
-    """Pause a provider only when calling it again soon would be wasted."""
+    """Pause a provider slot (one Groq key, or another provider) only when calling it again soon would be wasted."""
     status, retry_after = _http_details(exc)
     message = f"{type(exc).__name__}: {exc}"
     if status in BAD_REQUEST_STATUSES:  # this request was the problem, not the provider
@@ -137,7 +184,7 @@ def _mark_failure(provider: str, exc: Exception) -> None:
 def retry_after_seconds() -> int:
     """How long until the soonest configured provider can be tried again (0 = now)."""
     now = time.time()
-    waits = [_cooldown.get(p, 0) - now for p in _configured()]
+    waits = [_cooldown.get(sl.slot_id, 0) - now for sl in _slots()]
     return max(0, int(min(waits, default=0)) + 1) if waits and min(waits) > 0 else 0
 
 
@@ -146,16 +193,29 @@ def is_configured() -> bool:
 
 
 def reset_state() -> None:
+    global _groq_turn
     with _lock:
         _cooldown.clear()
         _last_error.clear()
+        _groq_turn = 0
 
 
-def _call_groq(messages: list[dict], json_mode: bool, max_tokens: int, temperature: float) -> LLMResult:
+def _call_kwargs(slot: _Slot) -> dict:
+    return {"api_key": slot.api_key} if slot.api_key else {}
+
+
+def _spare_slot_after(slots: list[_Slot], index: int, now: float) -> bool:
+    """Whether a later slot of the same provider (another Groq key) is free to take this request."""
+    provider = slots[index].provider
+    return any(sl.provider == provider and _cooldown.get(sl.slot_id, 0) <= now for sl in slots[index + 1:])
+
+
+def _call_groq(messages: list[dict], json_mode: bool, max_tokens: int, temperature: float,
+               api_key: str | None = None) -> LLMResult:
     from groq import Groq
 
     s = get_settings()
-    client = Groq(api_key=s.groq_api_key, timeout=s.llm_timeout_seconds, max_retries=0)
+    client = Groq(api_key=api_key or s.groq_keys[0], timeout=s.llm_timeout_seconds, max_retries=0)
     kwargs: dict = {"model": s.groq_model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
     if _is_reasoning(s.groq_model):
         kwargs.update(max_tokens=max_tokens + REASONING_HEADROOM, reasoning_effort="low", include_reasoning=False)
@@ -220,28 +280,31 @@ def complete(system: str, user: str, *, json_mode: bool = False, max_tokens: int
             return LLMResult(cached["text"], cached["provider"], cached["model"])
     now = time.time()
     tried = []
-    for provider in _configured():
-        if _cooldown.get(provider, 0) > now:
+    slots = _slots(rotate=True)
+    for index, slot in enumerate(slots):
+        provider = slot.provider
+        if _cooldown.get(slot.slot_id, 0) > now:
             continue
-        tried.append(provider)
+        tried.append(slot.slot_id)
         for attempt in range(2):
             try:
-                result = _CALLERS[provider](messages, json_mode, max_tokens, temperature)
-            except Exception as exc:  # any provider failure -> maybe retry once, then the next provider
+                result = _CALLERS[provider](messages, json_mode, max_tokens, temperature, **_call_kwargs(slot))
+            except Exception as exc:  # any provider failure -> maybe retry once, then the next slot
                 status, retry_after = _http_details(exc)
-                if attempt == 0 and status == 429 and retry_after and retry_after <= SHORT_RATE_LIMIT_WAIT_SECONDS:
+                if (attempt == 0 and status == 429 and retry_after and retry_after <= SHORT_RATE_LIMIT_WAIT_SECONDS
+                        and not _spare_slot_after(slots, index, now)):
                     time.sleep(retry_after)
                     continue
                 if attempt == 0 and _is_transient(exc):
                     time.sleep(TRANSIENT_RETRY_DELAY_SECONDS)
                     continue
-                _mark_failure(provider, exc)
+                _mark_failure(slot.slot_id, exc)
                 break
             if not result.text.strip():  # the model ran out of tokens; not a reason to distrust the provider
-                logger.warning("llm returned no text", extra={"data": {"provider": provider}})
+                logger.warning("llm returned no text", extra={"data": {"provider": slot.slot_id}})
                 break
             with _lock:
-                _last_error.pop(provider, None)
+                _last_error.pop(slot.slot_id, None)
             if key:
                 cache_put(cache_db, key, "llm", {"text": result.text, "provider": result.provider, "model": result.model}, RESPONSE_CACHE_TTL)
             return result
@@ -254,11 +317,11 @@ _CALLERS = {"groq": _call_groq, "huggingface": _call_hf, "ollama": _call_ollama}
 
 # --------------------------------------------------------------- streaming
 # Each streamer yields the model's text as the provider produces it (real token streaming).
-def _stream_groq(messages: list[dict], max_tokens: int, temperature: float) -> Iterator[str]:
+def _stream_groq(messages: list[dict], max_tokens: int, temperature: float, api_key: str | None = None) -> Iterator[str]:
     from groq import Groq
 
     s = get_settings()
-    client = Groq(api_key=s.groq_api_key, timeout=s.llm_timeout_seconds, max_retries=0)
+    client = Groq(api_key=api_key or s.groq_keys[0], timeout=s.llm_timeout_seconds, max_retries=0)
     kwargs: dict = {"model": s.groq_model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
                     "stream": True}
     if _is_reasoning(s.groq_model):
@@ -334,38 +397,41 @@ def stream(system: str, user: str, *, max_tokens: int = 500, history: list[dict]
             return
     now = time.time()
     tried = []
-    for provider in _configured():
-        if _cooldown.get(provider, 0) > now:
+    slots = _slots(rotate=True)
+    for index, slot in enumerate(slots):
+        provider = slot.provider
+        if _cooldown.get(slot.slot_id, 0) > now:
             continue
-        tried.append(provider)
+        tried.append(slot.slot_id)
         for attempt in range(2):
             parts: list[str] = []
-            pieces = _STREAMERS[provider](messages, max_tokens, temperature)
+            pieces = _STREAMERS[provider](messages, max_tokens, temperature, **_call_kwargs(slot))
             try:
                 for piece in pieces:
                     parts.append(piece)
                     yield piece
             except Exception as exc:
                 if parts:
-                    _mark_failure(provider, exc)
+                    _mark_failure(slot.slot_id, exc)
                     raise LLMStreamInterrupted("the reply was cut off", retry_after=retry_after_seconds() or None) from exc
                 status, retry_after = _http_details(exc)
-                if attempt == 0 and status == 429 and retry_after and retry_after <= SHORT_RATE_LIMIT_WAIT_SECONDS:
+                if (attempt == 0 and status == 429 and retry_after and retry_after <= SHORT_RATE_LIMIT_WAIT_SECONDS
+                        and not _spare_slot_after(slots, index, now)):
                     time.sleep(retry_after)
                     continue
                 if attempt == 0 and _is_transient(exc):
                     time.sleep(TRANSIENT_RETRY_DELAY_SECONDS)
                     continue
-                _mark_failure(provider, exc)
+                _mark_failure(slot.slot_id, exc)
                 break
             finally:
                 _close(pieces)
             text = "".join(parts)
             if not text.strip():
-                logger.warning("llm stream returned no text", extra={"data": {"provider": provider}})
+                logger.warning("llm stream returned no text", extra={"data": {"provider": slot.slot_id}})
                 break
             with _lock:
-                _last_error.pop(provider, None)
+                _last_error.pop(slot.slot_id, None)
             if key:
                 cache_put(cache_db, key, "llm", {"text": text, "provider": provider, "model": _model_of(provider)},
                           RESPONSE_CACHE_TTL)

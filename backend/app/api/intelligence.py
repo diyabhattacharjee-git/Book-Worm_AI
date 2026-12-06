@@ -23,7 +23,9 @@ from app.marketplace.providers import (
 from app.marketplace.quality import assess
 from app.marketplace.validate import validate_and_dedupe
 from app.models.marketplace import MarketplaceListing
+from app.models.user import User
 from app.schemas.marketplace import CompareListingsIn, EstimateIn, UsedSearchIn
+from app.security.deps import get_current_user_optional
 from app.services.listings import seller_sales
 
 router = APIRouter(prefix="/marketplace", tags=["marketplace intelligence"])
@@ -36,15 +38,18 @@ def _form(body: UsedSearchIn) -> dict:
 
 
 @router.post("/search-used-books", dependencies=[Depends(rate_limit("used_search", 30, 60))])
-def search_used_books(body: UsedSearchIn):
-    """Run the multi-step used-book workflow and return the final result with its trace."""
-    return used_book_graph.run(body.query, _form(body))
+def search_used_books(body: UsedSearchIn, user: User | None = Depends(get_current_user_optional)):
+    """Run the multi-step used-book workflow and return the final result with its trace.
+
+    A logged-in reader's bookshelf personalises the recommendation; it is read for that reader only."""
+    return used_book_graph.run(body.query, _form(body), user_id=user.id if user else None)
 
 
 @router.post("/search-used-books/stream", dependencies=[Depends(rate_limit("used_search", 30, 60))])
-def search_used_books_stream(body: UsedSearchIn):
+def search_used_books_stream(body: UsedSearchIn, user: User | None = Depends(get_current_user_optional)):
     """Same workflow, streamed as NDJSON: one event per step as it starts and finishes, then the result."""
-    return StreamingResponse(used_book_graph.stream(body.query, _form(body)), media_type="application/x-ndjson",
+    return StreamingResponse(used_book_graph.stream(body.query, _form(body), user_id=user.id if user else None),
+                             media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 

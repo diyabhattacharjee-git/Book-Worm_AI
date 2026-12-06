@@ -11,16 +11,17 @@ from tests.conftest import book_id_by_title
 
 
 class FakeGroq:
-    def __init__(self, monkeypatch, *replies):
+    def __init__(self, monkeypatch, *replies, second_key=""):
         self.calls = []
         self.replies = list(replies)
         s = get_settings()
         monkeypatch.setattr(s, "groq_api_key", "test-key")
+        monkeypatch.setattr(s, "groq_api_key_2", second_key)
         monkeypatch.setattr(s, "llm_provider_order", "groq")
         monkeypatch.setattr(llm.time, "sleep", lambda _: None)
 
-        def call(messages, json_mode, max_tokens, temperature):
-            self.calls.append({"messages": messages, "json_mode": json_mode, "max_tokens": max_tokens})
+        def call(messages, json_mode, max_tokens, temperature, api_key=None):
+            self.calls.append({"messages": messages, "json_mode": json_mode, "max_tokens": max_tokens, "key": api_key})
             reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
             if isinstance(reply, Exception):
                 raise reply
@@ -155,6 +156,48 @@ def test_empty_reply_does_not_pause_the_provider(monkeypatch):
     with pytest.raises(llm.LLMUnavailable):
         llm.complete("s", "u")
     assert llm.is_available()
+
+
+def test_two_groq_keys_share_the_requests_equally(monkeypatch):
+    groq = FakeGroq(monkeypatch, "ok", second_key="second-key")
+    for _ in range(4):
+        assert llm.complete("s", "u").provider == "groq"
+    assert [c["key"] for c in groq.calls] == ["test-key", "second-key", "test-key", "second-key"]
+    groq_status = llm.status()["providers"]["groq"]
+    assert (groq_status["configured"], groq_status["keys"], groq_status["keys_ready"]) == (True, 2, 2)
+
+
+def test_a_rate_limited_key_hands_over_to_the_other_key_at_once(monkeypatch):
+    sleeps = []
+    groq = FakeGroq(monkeypatch, status_error(429, retry_after=5), "ok", second_key="second-key")
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    assert llm.complete("s", "u").text == "ok"
+    assert [c["key"] for c in groq.calls] == ["test-key", "second-key"] and sleeps == [], "no waiting while a key is free"
+    # The limited key rests; the free key keeps answering, and the assistant still counts as available.
+    llm.complete("s", "u2")
+    assert groq.calls[-1]["key"] == "second-key"
+    groq_status = llm.status()["providers"]["groq"]
+    assert groq_status["keys_ready"] == 1 and not groq_status["cooling_down"] and llm.is_available()
+
+
+def test_both_keys_rate_limited_means_unavailable(monkeypatch):
+    groq = FakeGroq(monkeypatch, status_error(429, retry_after=40), second_key="second-key")
+    with pytest.raises(llm.LLMUnavailable) as err:
+        llm.complete("s", "u")
+    assert len(groq.calls) == 2 and err.value.retry_after and err.value.retry_after >= 30
+    assert llm.status()["providers"]["groq"]["cooling_down"] and not llm.is_available()
+
+
+def test_a_repeated_or_blank_second_key_counts_once(monkeypatch):
+    s = get_settings()
+    for second in ("", "  ", "test-key"):
+        groq = FakeGroq(monkeypatch, "ok", second_key=second)
+        llm.complete("s", "u")
+        llm.complete("s", "u")
+        assert {c["key"] for c in groq.calls} == {"test-key"} and s.groq_keys == ["test-key"]
+    monkeypatch.setattr(s, "groq_api_key", "")
+    monkeypatch.setattr(s, "groq_api_key_2", "only-second")
+    assert s.groq_keys == ["only-second"] and llm.is_configured()
 
 
 def test_blank_message_is_rejected(client):

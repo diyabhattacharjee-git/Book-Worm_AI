@@ -145,6 +145,7 @@ only switches that integration off, and `/api/health` reports what is active.
 | `SMTP_*` | Email one-time codes (a free Gmail app password works) |
 | `GOOGLE_CLIENT_ID` | Google sign-in |
 | `LLM_PROVIDER_ORDER`, `GROQ_API_KEY`/`GROQ_MODEL`, `HF_TOKEN`/`HF_MODEL`, `OLLAMA_BASE_URL`/`OLLAMA_MODEL` | Assistant models, tried in order |
+| `GROQ_API_KEY_2` | Optional second Groq key (another account): requests alternate between the two keys, and a rate-limited key hands over to the other |
 | `GOOGLE_BOOKS_API_KEY`, `GOOGLE_BOOKS_COUNTRY` | Google Books quota and the country for Play Books prices |
 | `EMBEDDINGS_BACKEND` | `tfidf` (default) or `sentence-transformers` (optional, local only) |
 | `REC_WEIGHT_*`, `REC_DIVERSITY_LAMBDA`, `REC_RECENCY_HALF_LIFE_DAYS` | Recommender weights (see [Recommendations](#recommendations)) |

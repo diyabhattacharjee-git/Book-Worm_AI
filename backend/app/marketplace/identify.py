@@ -1,4 +1,5 @@
-"""Book identification agent (deterministic).
+"""Deterministic book identification, used first by the Book Identification Agent
+(app.agents.marketplace_agents), which consults an LLM only when this can't settle the book.
 
 Confidence (documented in README.md, "Community marketplace and fair price"):
 * ISBN found in catalogue                       -> 1.00

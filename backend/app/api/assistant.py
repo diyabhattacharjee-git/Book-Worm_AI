@@ -5,6 +5,7 @@ import logging
 import threading
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timezone
+from typing import get_args
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -35,6 +36,7 @@ DEFAULT_RETRY_SECONDS = 30
 UNAVAILABLE = "I'm sorry, I can't answer just now. Please try again in a moment."
 STREAM_FAILED = "I'm sorry, something went wrong while I was answering. Please try again."
 PENDING_ACTIONS = {"add", "remove", "status", "check"}
+TOOL_NAMES = {*get_args(assistant.ToolName), "chat"}
 CHAT_LIMITS = [Depends(rate_limit("assistant", 20, 60)), Depends(rate_limit("assistant_day", 300, 86400))]
 
 
@@ -74,6 +76,8 @@ def _clean_context(ctx: dict | None) -> dict:
         allowed = {"text", "semantic_text", "pages_max", "pages_min", "language", "level", "similar_to_book_id",
                    "similar_to_title", "used_only", "sort_by_price", "notes"}
         out["last_search"] = {k: v for k, v in ls.items() if k in allowed}
+    if ctx.get("last_tool") in TOOL_NAMES:
+        out["last_tool"] = ctx["last_tool"]
     pending = ctx.get("pending")
     if isinstance(pending, dict) and pending.get("action") in PENDING_ACTIONS and isinstance(pending.get("book_ids"), list):
         status = pending.get("status")

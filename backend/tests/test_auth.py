@@ -78,10 +78,10 @@ def test_resend_cooldown(client):
 
 def test_signup_start_does_not_reveal_existing_accounts(client):
     info = register(new_client(), "Existing")
-    before = len(OUTBOX)
+    OUTBOX.clear()  # the outbox keeps only the last 50 emails, so count from empty
     r = client.post("/api/auth/signup/start", json={"email": info["email"]})
     assert r.status_code == 202 and "If this email can be used" in r.json()["detail"]
-    assert len(OUTBOX) == before + 1 and "already has an account" in OUTBOX[-1]["text"]
+    assert len(OUTBOX) == 1 and "already has an account" in OUTBOX[-1]["text"]
 
 
 def test_login_with_username_or_email(client):
@@ -101,9 +101,9 @@ def test_passwordless_login_code(client):
     r = client.post("/api/auth/login/code/verify", json={"email": info["email"], "code": last_code(info["email"])})
     assert r.status_code == 200 and client.get("/api/users/me").json()["id"] == info["id"]
     # Unknown emails get the same response but no email is sent
-    before = len(OUTBOX)
+    OUTBOX.clear()
     assert client.post("/api/auth/login/code/start", json={"email": "ghost@example.com"}).status_code == 202
-    assert len(OUTBOX) == before
+    assert len(OUTBOX) == 0
 
 
 def test_password_reset_signs_out_other_sessions(client):

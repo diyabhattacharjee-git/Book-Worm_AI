@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     # Optional LLM providers (tried in this order: groq -> huggingface -> ollama)
     llm_provider_order: str = "groq,huggingface,ollama"
     groq_api_key: str = ""
+    # A second key from another Groq account: requests alternate between the two (see agents/llm.py).
+    groq_api_key_2: str = ""
     groq_model: str = "openai/gpt-oss-120b"
     hf_token: str = ""
     hf_model: str = ""
@@ -175,6 +177,15 @@ class Settings(BaseSettings):
         return {"api_key": m.group(1), "api_secret": m.group(2), "cloud_name": m.group(3)} if m else None
 
     @property
+    def groq_keys(self) -> list[str]:
+        """The configured Groq API keys, without blanks or repeats, in the order they are numbered."""
+        keys: list[str] = []
+        for key in (self.groq_api_key.strip(), self.groq_api_key_2.strip()):
+            if key and key not in keys:
+                keys.append(key)
+        return keys
+
+    @property
     def smtp_configured(self) -> bool:
         return bool(self.smtp_host and self.smtp_from)
 
@@ -204,7 +215,7 @@ def get_settings() -> Settings:
 
 def integration_warnings(settings: Settings) -> list[str]:
     warnings: list[str] = []
-    if not settings.groq_api_key and not settings.hf_token and not (settings.ollama_base_url and settings.ollama_model):
+    if not settings.groq_keys and not settings.hf_token and not (settings.ollama_base_url and settings.ollama_model):
         warnings.append("No LLM provider configured: assistant and agents run in deterministic mode.")
     if not settings.smtp_configured:
         warnings.append("SMTP not configured: one-time codes are printed to the server log (development only).")

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.db.base import as_utc
 from app.db.session import SessionLocal
+from app.core.text import normalize_title, similarity
 from app.integrations.http import ProviderError
 from app.marketplace.types import NormalizedListing
 from app.models.marketplace import MarketplaceListing, MarketplaceProvider
@@ -39,6 +40,10 @@ class SearchRequest:
     min_condition: str | None = None
     location: str | None = None
     delivery: str = "any"
+    browse: bool = False  # no particular book: everything active (optionally by `author`)
+    extra_titles: list[str] = field(default_factory=list)  # alternative wordings planned by the search agent
+    extra_authors: list[str] = field(default_factory=list)
+    fuzzy: bool = True  # fall back to close title matches when the exact queries find nothing
 
     @property
     def text(self) -> str:
@@ -75,17 +80,44 @@ def community_to_normalized(lst: MarketplaceListing, sales: dict[int, int], now:
     )
 
 
+BROWSE_LIMIT = 200
+FUZZY_SCAN_LIMIT = 500
+FUZZY_MIN_SIMILARITY = 0.8
+
+
+def _fuzzy_title_matches(db: Session, title: str) -> list[MarketplaceListing]:
+    """Active listings whose title is close to `title` (catches misspellings such as "choker bali")."""
+    want = normalize_title(title)
+    if len(want) < 3:
+        return []
+    rows, _ = search_community(db, limit=FUZZY_SCAN_LIMIT)
+    return [lst for lst in rows if similarity(title, lst.title) >= FUZZY_MIN_SIMILARITY
+            or (len(want) >= 5 and want in lst.normalized_title)]
+
+
 def search_community_provider(db: Session, req: SearchRequest) -> list[NormalizedListing]:
     found: dict[int, MarketplaceListing] = {}
+    if req.browse:
+        for author in [req.author, *req.extra_authors] if (req.author or req.extra_authors) else [None]:
+            for lst in search_community(db, q=author, limit=BROWSE_LIMIT)[0]:
+                found[lst.id] = lst
     for isbn in ([req.isbn] if req.isbn else []) + [i for i in req.isbns if i != req.isbn]:
         for lst in search_community(db, isbn=isbn, limit=100)[0]:
             found[lst.id] = lst
     if req.book_id:
         for lst in search_community(db, book_id=req.book_id, limit=100)[0]:
             found[lst.id] = lst
-    if req.title:
-        for lst in search_community(db, q=req.title, limit=100)[0]:
-            found[lst.id] = lst
+    if not req.browse:
+        for title in dict.fromkeys(t for t in [req.title, *req.extra_titles] if t):
+            for lst in search_community(db, q=title, limit=100)[0]:
+                found[lst.id] = lst
+        for author in dict.fromkeys(a for a in req.extra_authors if a):
+            for lst in search_community(db, q=author, limit=100)[0]:
+                found[lst.id] = lst
+        if not found and req.fuzzy:
+            for title in dict.fromkeys(t for t in [req.title, *req.extra_titles] if t):
+                for lst in _fuzzy_title_matches(db, title):
+                    found[lst.id] = lst
     now = datetime.now(timezone.utc)
     sales = seller_sales(db, list({lst.seller_id for lst in found.values()}))
     return [community_to_normalized(lst, sales, now) for lst in found.values()]

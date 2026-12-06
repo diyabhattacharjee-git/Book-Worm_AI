@@ -1,4 +1,5 @@
-"""Price intelligence agent: a fair asking-price range from comparable listings.
+"""Price Estimation: a deterministic component (statistics in Python, no LLM) giving a fair asking-price range
+from comparable listings.
 
 Method (README.md, "Community marketplace and fair price"):
 1. Comparables = validated listings with a price in the target currency. Other

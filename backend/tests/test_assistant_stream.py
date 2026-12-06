@@ -14,6 +14,7 @@ from app.main import app
 from app.models.book import ExternalCache
 from app.models.reading import Conversation, ConversationMessage
 from tests.conftest import book_id_by_title
+from tests.test_assistant_llm import status_error
 
 URL = "/api/assistant/chat/stream"
 
@@ -23,19 +24,20 @@ class FakeStream:
 
     A piece that is an Exception is raised at that point, as a dropped connection would be."""
 
-    def __init__(self, monkeypatch, *scripts, provider="groq"):
+    def __init__(self, monkeypatch, *scripts, provider="groq", second_key=""):
         self.scripts = [list(s) for s in scripts]
         self.calls: list[dict] = []
         self.closed = threading.Event()
         self.produced: list[str] = []
         s = get_settings()
         monkeypatch.setattr(s, "groq_api_key", "test-key")
+        monkeypatch.setattr(s, "groq_api_key_2", second_key)
         monkeypatch.setattr(s, "llm_provider_order", provider)
         monkeypatch.setattr(llm.time, "sleep", lambda _: None)
         monkeypatch.setitem(llm._STREAMERS, provider, self)
 
-    def __call__(self, messages, max_tokens, temperature):
-        self.calls.append({"messages": messages, "max_tokens": max_tokens})
+    def __call__(self, messages, max_tokens, temperature, api_key=None):
+        self.calls.append({"messages": messages, "max_tokens": max_tokens, "key": api_key})
         script = self.scripts.pop(0) if len(self.scripts) > 1 else self.scripts[0]
         return self._run(script)
 
@@ -329,3 +331,16 @@ def test_reader_leaving_stops_the_model_and_saves_nothing(user_client, db, monke
     assert fake.closed.wait(5), "the model's stream was not closed"
     assert "never produced. " not in fake.produced
     assert db.scalar(select(func.count(Conversation.id))) == 0, "a cancelled turn must not be saved"
+
+
+def test_streaming_alternates_between_two_groq_keys(monkeypatch):
+    fake = FakeStream(monkeypatch, ["Hello ", "there."], second_key="second-key")
+    for _ in range(3):
+        assert "".join(llm.stream("s", "u")) == "Hello there."
+    assert [c["key"] for c in fake.calls] == ["test-key", "second-key", "test-key"]
+
+
+def test_streaming_moves_to_the_other_key_when_one_is_rate_limited(monkeypatch):
+    fake = FakeStream(monkeypatch, [status_error(429, retry_after=5)], ["From ", "key two."], second_key="second-key")
+    assert "".join(llm.stream("s", "u")) == "From key two."
+    assert [c["key"] for c in fake.calls] == ["test-key", "second-key"]

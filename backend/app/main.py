@@ -22,6 +22,7 @@ from app.api import (
     covers,
     intelligence,
     marketplace,
+    notifications,
     reading,
     recommendations,
     todos,
@@ -74,7 +75,7 @@ def create_app() -> FastAPI:
         allow_headers=["Content-Type", "X-Requested-With"],
     )
     for r in (auth.router, books.router, reading.router, recommendations.router, marketplace.router,
-              intelligence.router, assistant.router, admin.router, todos.router, covers.router):
+              intelligence.router, assistant.router, admin.router, todos.router, covers.router, notifications.router):
         app.include_router(r, prefix="/api")
 
     upload_dir = Path(settings.upload_dir)

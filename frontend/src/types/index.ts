@@ -253,6 +253,14 @@ export interface Deal {
     price_verdict: PriceVerdict | null
   }
   quality: { score: number; level: string; flags: string[]; breakdown: Record<string, number> } | null
+  /** Set when the recommendation agent picked this listing for the reader. */
+  recommendation?: Recommendation | null
+}
+
+export interface Recommendation {
+  uid: string
+  why: string
+  personal: boolean
 }
 
 export interface PriceEstimate {
@@ -291,11 +299,17 @@ export interface TraceStep {
   duration_ms?: number
   summary?: string | null
   method?: string
+  /** agent: LLM-assisted step; component: deterministic step. */
+  kind?: 'agent' | 'component'
 }
 
 export interface UsedSearchResult {
   status: 'ok' | 'needs_clarification' | 'no_results'
+  /** browse: the reader named no particular book, so every available listing was considered. */
+  mode?: 'specific' | 'browse'
   summary: { text: string; source: string; deterministic_text: string }
+  recommendations?: Recommendation[]
+  search_plan?: string[]
   params: Record<string, unknown> & { title?: string | null; currency?: string; max_price?: number | null; extraction_method?: string }
   book: {
     found: boolean
