@@ -297,6 +297,18 @@ def test_nothing_is_recommended_when_no_title_can_be_confirmed(client, monkeypat
     assert r["reply"]["payloads"] == [] and "couldn't confirm" in r["reply"]["text"]
 
 
+def test_unconfirmed_titles_fall_back_to_the_closest_real_catalogue_matches(client, monkeypatch):
+    FakeGroq(monkeypatch, suggest("Here are some page-turners.", ("Made Up Mystery", "Nobody"), ("Another Fake", "Nobody")))
+    google_lookup(monkeypatch, [])
+    r = client.post("/api/assistant/chat", json={"message": "a gripping mystery novel"}).json()["reply"]
+    assert "closest matches" in r["text"] and "couldn't confirm the right books" not in r["text"]
+    items = r["payloads"][0]["items"]
+    titles = {i["book"]["title"] for i in items}
+    assert "Made Up Mystery" not in titles and "Another Fake" not in titles, "invented titles are never shown"
+    assert items and all("Mystery" in (i["why"] or "") for i in items), "only books with a real match, no filler"
+    assert r["tool"] == "search_books", "so a follow-up like 'shorter ones' refines this search"
+
+
 def test_card_shows_the_reason_for_each_verified_book(client, monkeypatch):
     payload = {"action": "answer", "reply": "Some picks.", "suggest": [{"title": "Room on the Broom", "author": "Julia Donaldson", "why": "Gentle rhymes."}]}
     FakeGroq(monkeypatch, json.dumps(payload))

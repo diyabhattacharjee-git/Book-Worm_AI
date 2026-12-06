@@ -72,6 +72,9 @@ BOOK_REFERENCE_TOOLS = {"similar_books": 1, "compare_books": 2}
 FOUND_IT = "Yes, here's what I found for you."
 NOTHING_CONFIRMED = ("I'm sorry, I couldn't confirm the right books for that just now. Could you tell me a little more about "
                      "what you're looking for, or try again in a moment?")
+# When the titles the model named can't be confirmed, the closest real catalogue matches are shown instead.
+CLOSEST_MATCHES = 6
+CLOSEST_MATCHES_LEAD = "I couldn't confirm the exact titles I had in mind, so here are the closest matches I could find"
 CHAT_TEMPERATURE = 0.4
 REPLY_LIMIT = 2500
 BUSY_NOTICE = "I'm sorry, I'm having a little trouble thinking this through right now, so here are the closest matches I could find."
@@ -218,6 +221,9 @@ CHAT_SYSTEM = (
     "book_ids, only if it truly suits the request, checking the reader's age, topic and level; never offer one just "
     "because it is listed. For anything else, recommend real, published, well-known books from your own knowledge and "
     "list each in `suggest` with its exact title and author; BookWorm looks them up and shows them to the reader. "
+    "Name only books you are certain exist: never make up, translate or guess a title. For a book in an Indian or other "
+    "non-English language, give the title as it is usually catalogued (romanised, e.g. \"Pather Panchali\" by "
+    "Bibhutibhushan Bandyopadhyay) and the author's usual English spelling. "
     "Give 2 to 4 books whenever the reader wants suggestions. When you suggest books, `reply` is one or two friendly "
     "sentences introducing them that name no book, because the reader sees a card for each one with your `why`. Never "
     "reply that nothing is available, never send them elsewhere, and never mention the catalogue or any id.\n\n"
@@ -604,6 +610,24 @@ def _tidy_reply(text: str) -> str:
     return re.sub(r"\s*\(?\bid[:\s]+\d+\)?", "", text).strip()
 
 
+def _closest_catalogue_matches(db: Session, message: str, ctx: dict) -> tuple[str, list[dict]] | None:
+    """Real catalogue books for the request, used when none of the titles the model named could be confirmed.
+
+    A book is kept only when it shows evidence of fitting: a matched genre or subject, or (when the request set
+    filters such as a language) meeting those filters. Popular books that merely fill the list are left out."""
+    res = run_search(db, parse_query(db, message), limit=CLOSEST_MATCHES)
+    filtered = bool(res["interpreted_as"])
+    hits = [r for r in res["results"] if r["why"] or filtered]
+    books = get_books(db, [r["book"]["id"] for r in hits])
+    if not books:
+        return None
+    ctx["last_search"] = res["query"]
+    ctx["last_book_ids"] = [b.id for b in books]
+    why = {r["book"]["id"]: "; ".join(r["why"]) for r in hits if r["why"]}
+    interp = f" (I looked for: {', '.join(res['interpreted_as'])})" if filtered else ""
+    return f"{CLOSEST_MATCHES_LEAD}{interp}:", [_book_cards(db, books, why)]
+
+
 def _finish_model_turn(db: Session, user: User | None, message: str, ctx: dict, turn: ChatTurn, candidates: list[Book],
                        routed_by: str = "llm") -> dict:
     """Turn the model's validated answer into the reply: real book cards only, or the tool it asked for."""
@@ -622,6 +646,10 @@ def _finish_model_turn(db: Session, user: User | None, message: str, ctx: dict, 
     if shown:
         ctx["last_book_ids"] = [b.id for b in shown]
     elif turn.suggest:
+        fallback = _closest_catalogue_matches(db, message, ctx)
+        if fallback:
+            text, payloads = fallback
+            return _reply(text, "search_books", routed_by, "deterministic", payloads)
         return _reply(NOTHING_CONFIRMED, "chat", routed_by, "deterministic", [])
     payloads = [_book_cards(db, shown, why)] if shown else []
     text = FOUND_IT if turn.suggest and shown and DENIES_HAVING.search(turn.reply or "") else _tidy_reply(turn.reply or "")
